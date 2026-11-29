@@ -241,6 +241,19 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 6
     }
 
 
+    private fun recKey(phaseId:Long,plan:String)="recommendation:"+phaseId+":"+plan
+    fun pendingRecommendation(phaseId:Long,plan:String):TrainingRecommendation? {
+        val raw=query("SELECT value FROM app_metadata WHERE key=?",arrayOf(recKey(phaseId,plan))) {it.getString(0)}.firstOrNull() ?: return null
+        return try {TrainingRecommendation.parse(raw).validate(this)} catch(_:Exception) {null}
+    }
+    fun saveRecommendation(rec:TrainingRecommendation) {
+        val checked=rec.validate(this)
+        writableDatabase.execSQL("INSERT OR REPLACE INTO app_metadata(key,value) VALUES(?,?)",arrayOf(recKey(rec.phaseId,rec.planId),checked.toJson()))
+    }
+    fun clearRecommendation(phaseId:Long,plan:String) {
+        writableDatabase.delete("app_metadata","key=?",arrayOf(recKey(phaseId,plan)))
+    }
+
     private fun <T> query(sql: String, args: Array<String> = emptyArray(), map: (Cursor) -> T): List<T> {
         val out = mutableListOf<T>()
         readableDatabase.rawQuery(sql, args).use { c -> while (c.moveToNext()) out.add(map(c)) }
@@ -613,7 +626,9 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 6
             arrayOf(exerciseId.toString())) { it.getLong(0) }
         return if(ids.isEmpty()) emptyList() else sets(ids[0]).filter { it.exerciseId==exerciseId }
     }
-    fun newDraft(plan:String,phaseId:Long=activePhase()?.id ?: 1L,before:Long=System.currentTimeMillis()):MutableList<ExerciseDraft> = planEntries(plan,phaseId).map { (exercise, count) ->
+    fun newDraft(plan:String,phaseId:Long=activePhase()?.id ?: 1L,before:Long=System.currentTimeMillis()):MutableList<ExerciseDraft> {
+        val recommendation=pendingRecommendation(phaseId,plan)?.takeIf {(session(it.sourceId)?.timestamp ?: Long.MAX_VALUE)<=before}
+        return planEntries(plan,phaseId).map { (exercise, count) ->
         val previous=previousPlanSets(exercise.id,plan,phaseId,before)
         val rows=(0 until count.coerceIn(1,BackupValidation.MAX_TARGET_SETS)).map { i ->
             val last=previous.firstOrNull {it.number==i+1}
@@ -629,10 +644,12 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 6
                     val bar=bars().firstOrNull {it.id==row.barId}
                     row.barId=bar?.id;row.barName=bar?.name;row.barKg=bar?.kg
                 }
+                recommendation?.applyTo(row,exercise.id,i+1)
             }
         }.toMutableList()
         ExerciseDraft(exercise,rows)
-    }.toMutableList()
+        }.toMutableList()
+    }
 
     // Only explicitly confirmed sets can enter the training history.
     // The suggestions shown in the UI are never treated as completed sets.
@@ -660,6 +677,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 6
             }
         }
 
+        val recommendation=pendingRecommendation(phaseId,plan)?.takeIf {(session(it.sourceId)?.timestamp ?: Long.MAX_VALUE)<=timestamp}
         val db=writableDatabase
         db.beginTransaction()
         try {
@@ -698,6 +716,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 6
                     })
                 }
             }
+            if(recommendation!=null)clearRecommendation(phaseId,plan)
             db.setTransactionSuccessful()
             return sessionId
         } finally { db.endTransaction() }
@@ -875,6 +894,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 6
             }
             // A surviving SharedPreferences draft from before a process death
             // cannot attach itself to the newly restored IDs after this commit.
+            db.delete("app_metadata","key LIKE ?",arrayOf("recommendation:%"))
             db.execSQL("INSERT OR REPLACE INTO app_metadata(key,value) VALUES(?,?)",
                 arrayOf("generation",java.util.UUID.randomUUID().toString()))
             BackupValidation.checkInterrupted()
