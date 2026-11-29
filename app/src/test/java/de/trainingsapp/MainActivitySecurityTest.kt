@@ -39,10 +39,10 @@ class MainActivitySecurityTest {
         Store(app).use { store ->
             val exercise = store.exercises().first { it.kind == "reps" }
             workoutId = store.saveSession("A", false, "", 0,
-                listOf(ExerciseDraft(exercise, mutableListOf(SetDraft("10", "8", "", "2", true, "ONLY_SELECTED_WORKOUT")))),
+                listOf(ExerciseDraft(exercise, mutableListOf(SetDraft("10", "8", "", "2", true, "ONLY_SELECTED_WORKOUT",weightPerSide=false)))),
                 timestamp = 1_700_000_000_000L)
             store.saveSession("B", false, "", 0,
-                listOf(ExerciseDraft(exercise, mutableListOf(SetDraft("12", "6", "", "1", true, "PRIVATE_OTHER_WORKOUT")))),
+                listOf(ExerciseDraft(exercise, mutableListOf(SetDraft("12", "6", "", "1", true, "PRIVATE_OTHER_WORKOUT",weightPerSide=false)))),
                 timestamp = 1_700_100_000_000L)
             store.addBodyWeight(78.0, 1_700_100_000_000L)
         }
