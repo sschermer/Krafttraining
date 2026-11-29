@@ -116,7 +116,11 @@ class MainActivity : Activity() {
                 rows.put(JSONObject()
                     .put("weight",set.weight).put("reps",set.reps)
                     .put("seconds",set.seconds).put("rir",set.rir)
-                    .put("completed",set.completed).put("note",set.note))
+                    .put("completed",set.completed).put("note",set.note)
+                    .put("weightPerSide",set.weightPerSide ?: JSONObject.NULL)
+                    .put("barId",set.barId ?: JSONObject.NULL)
+                    .put("barName",set.barName ?: JSONObject.NULL)
+                    .put("barKg",set.barKg ?: JSONObject.NULL))
             }
             entries.put(JSONObject()
                 .put("exerciseId",entry.exercise.id)
@@ -151,7 +155,11 @@ class MainActivity : Activity() {
                         row.optString("weight"),row.optString("reps"),
                         row.optString("seconds"),row.optString("rir"),
                         row.optBoolean("completed",false),
-                        row.optString("note","")
+                        row.optString("note",""),
+                        if(row.isNull("weightPerSide"))null else row.optBoolean("weightPerSide"),
+                        if(row.isNull("barId"))null else row.getLong("barId"),
+                        if(row.isNull("barName"))null else row.getString("barName"),
+                        if(row.isNull("barKg"))null else row.getDouble("barKg")
                     ))
                 }
                 if(sets.isNotEmpty()) {
@@ -501,6 +509,10 @@ class MainActivity : Activity() {
             val result=store.performanceHistory(recent.plan,recent.phaseId)[recent.id]
             if(result!=null && result.result.index!=null)add(summary,text("Index "+indexLabel(result),15f,true,accent))
         }
+        if(draft==null) {
+            add(page,button("GPT-Empfehlungen importieren",false){importRecommendation()})
+            gap(page,8)
+        }
         val current=store.activePhase()
         add(page,text("Trainingspläne",18f,true));gap(page,3)
         add(page,text(current?.name ?: "Keine aktive Phase",12f,false,muted));gap(page,9)
@@ -527,6 +539,11 @@ class MainActivity : Activity() {
                 else {plan=identity.key;askCardio()}
             }.apply {contentDescription="Training starten"},48)
             add(c,line)
+            val pending=store.pendingRecommendation(current.id,identity.key)
+            if(pending!=null) {
+                add(c,text("GPT-Vorbelegung: "+pending.items.size+" Empfehlungen",12f,true,accent))
+                add(c,button("Empfehlungen ansehen / entfernen",false){showRecommendation(pending,true)})
+            }
             left.setOnLongClickListener {preview();true}
         }
         val w=card(page)
@@ -616,6 +633,87 @@ class MainActivity : Activity() {
                 saveDraft()
                 tab="Workout";render()
             }.show()
+    }
+
+    private fun importRecommendation() {
+        if(draft!=null){info("Bitte zuerst das laufende Training abschließen oder verwerfen.");return}
+        try {
+            val clipboard=getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            val clip=clipboard.primaryClip ?: error("Zwischenablage ist leer.")
+            require(clip.itemCount==1) {"Bitte nur den JSON-Block kopieren."}
+            val raw=clip.getItemAt(0).text?.toString() ?: error("Bitte JSON als Text kopieren.")
+            showRecommendation(TrainingRecommendation.parse(raw).validate(store),false)
+        } catch(e:Exception) {
+            AlertDialog.Builder(this).setTitle("Empfehlungen nicht übernommen")
+                .setMessage(e.message ?: "Ungültiger Importtext.").setPositiveButton("OK",null).show()
+        }
+    }
+
+    private fun showRecommendation(rec:TrainingRecommendation,existing:Boolean) {
+        val scroll=ScrollView(this)
+        val content=column().apply {setPadding(dp(16),dp(8),dp(16),dp(8))}
+        scroll.addView(content)
+        add(content,text(store.planName(rec.planId,rec.phaseId)+" · "+(store.phase(rec.phaseId)?.name ?: ""),16f,true))
+        add(content,text("Quelle: Training "+rec.sourceId+" · "+(store.session(rec.sourceId)?.let {date(it.timestamp)} ?: ""),12f,false,muted))
+        add(content,text("Nur die nächste Einheit wird vorbelegt. Gespeicherte Trainings bleiben unverändert.",13f))
+        val checks=rec.items.map {item ->
+            val previous=store.sets(rec.sourceId).filter {it.exerciseId==item.exerciseId && (item.number==null || it.number==item.number)}
+            val prior=previous.joinToString("; ") { "Satz "+it.number+": "+it.weightLabel()+" / "+(it.reps?.let {r->"$r Wdh."} ?: it.seconds?.let {s->"$s s"} ?: "–") }
+            val check=CheckBox(this).apply {
+                text=item.name+(item.number?.let {" · Satz $it"} ?: " · alle regulären Sätze")+"\n"+(if(prior.isNotBlank())"Bisher: "+prior+"\n" else "")+"Neu: "+item.summary()
+                isChecked=true;isEnabled=!existing
+            }
+            add(content,check);gap(content,5);check
+        }
+        val builder=AlertDialog.Builder(this).setTitle(if(existing)"Gespeicherte Empfehlungen" else "GPT-Empfehlungen prüfen")
+            .setView(scroll).setNegativeButton("Schließen",null)
+        if(existing)builder.setPositiveButton("Entfernen"){_,_->
+            store.clearRecommendation(rec.phaseId,rec.planId);render()
+        } else builder.setPositiveButton("Auswahl übernehmen",null)
+        val dialog=builder.create()
+        if(!existing)dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                try {
+                    val selected=rec.items.filterIndexed {i,_->checks[i].isChecked}
+                    require(selected.isNotEmpty()) {"Bitte mindestens eine Empfehlung auswählen."}
+                    val save={
+                        try {
+                            store.saveRecommendation(rec.copy(items=selected))
+                            dialog.dismiss();render();info("Empfehlungen für das nächste Training gespeichert.")
+                        } catch(e:Exception){info(e.message ?: "Import fehlgeschlagen.")}
+                    }
+                    if(store.pendingRecommendation(rec.phaseId,rec.planId)!=null)
+                        AlertDialog.Builder(this).setTitle("Bisherige Empfehlungen ersetzen?")
+                            .setMessage("Die neue Auswahl ersetzt alle bisherigen Empfehlungen dieses Plans.")
+                            .setNegativeButton("Abbrechen",null).setPositiveButton("Ersetzen"){_,_->save()}.show()
+                    else save()
+                } catch(e:Exception){info(e.message ?: "Import fehlgeschlagen.")}
+            }
+        }
+        dialog.show()
+    }
+
+    private fun basisLabel(set:SetDraft):String = when(set.weightPerSide) {
+        null -> "Gewichtsbezug wählen"
+        false -> "Gesamtgewicht"
+        true -> "Pro Seite · "+(set.barName?.let {it+" ("+formatNumber(set.barKg ?: 0.0)+" kg)"} ?: "Stange wählen")
+    }
+
+    private fun weightBasisDialog(targets:List<SetDraft>,onSaved:()->Unit) {
+        val first=targets.firstOrNull() ?: return
+        val bars=store.bars()
+        val labels=listOf("Gesamtgewicht")+bars.map {"Pro Seite · "+it.name+" ("+formatNumber(it.kg)+" kg)"}
+        val current=if(first.weightPerSide==false)0 else bars.indexOfFirst {it.id==first.barId}.let {if(it>=0)it+1 else -1}
+        val builder=AlertDialog.Builder(this).setTitle("Gewichtsbezug")
+            .setSingleChoiceItems(labels.toTypedArray(),current){dialog,index->
+                val bar=if(index==0)null else bars[index-1]
+                for(set in targets) {
+                    set.weightPerSide=bar!=null;set.barId=bar?.id;set.barName=bar?.name;set.barKg=bar?.kg
+                }
+                dialog.dismiss();onSaved()
+            }.setNegativeButton("Abbrechen",null)
+        if(bars.isEmpty())builder.setTitle("Gewichtsbezug · Stangen im Katalog anlegen")
+        builder.show()
     }
 
     private fun noteDialog(set:SetDraft,onSaved:()->Unit) {
@@ -775,12 +873,16 @@ class MainActivity : Activity() {
                 add(c,text("Ersatz für: "+(original?.name ?: "Unbekannte Übung"),12f,false,accent))
                 gap(c,6)
             }
-            add(c,text(if(item.exercise.kind=="time")"Haltedauer in Sekunden" else
-                (if(item.exercise.perSide)"Gewicht in kg pro Seite" else "Gewicht in kg (optional)")+" · Wiederholungen",12f,false,muted))
+            add(c,text(if(item.exercise.kind=="time")"Haltedauer in Sekunden · optionales Zusatzgewicht" else
+                "Gewicht in kg (optional) · Wiederholungen",12f,false,muted))
+            val pendingSets=item.sets.filter {!it.completed}
+            if(pendingSets.isNotEmpty())add(c,button("Gewichtsbezug für offene Sätze",false){
+                weightBasisDialog(pendingSets){saveDraft();render()}
+            })
             val previous=store.previousPlanSets(item.exercise.id,activePlan,activePhaseId,workoutTimestamp)
             val headings=row()
             add(headings,text("Satz",11f,true,muted),28)
-            val labels=if(item.exercise.kind=="time")listOf("Sek.","RIR") else listOf("kg","Wdh.","RIR")
+            val labels=if(item.exercise.kind=="time")listOf("kg","Sek.","RIR") else listOf("kg","Wdh.","RIR")
             for(label in labels)headings.addView(text(label,11f,true,muted).apply {gravity=Gravity.CENTER},
                 LinearLayout.LayoutParams(0,-2,1f))
             add(headings,text("OK",11f,true,muted).apply {gravity=Gravity.CENTER},42)
@@ -806,10 +908,10 @@ class MainActivity : Activity() {
                     add(container,text(old.ifBlank {"–"},10f,false,muted).apply {gravity=Gravity.CENTER})
                     r.addView(container,LinearLayout.LayoutParams(0,-2,1f))
                 }
+                field(s.weight,"kg",last?.let {old->old.weight?.let {formatNumber(it)+(when(old.weightPerSide){true->"/S";false->" ges.";null->" ?"})}}.orEmpty()){s.weight=it}
                 if(item.exercise.kind=="time") {
                     field(s.seconds,"Sek.",last?.seconds?.toString().orEmpty()){s.seconds=it}
                 } else {
-                    field(s.weight,"kg",last?.weight?.let {formatNumber(it)}.orEmpty()){s.weight=it}
                     field(s.reps,"Wdh.",last?.reps?.toString().orEmpty()){s.reps=it}
                 }
                 field(s.rir,"RIR",last?.rir?.let {formatNumber(it)}.orEmpty()){s.rir=it}
@@ -835,6 +937,10 @@ class MainActivity : Activity() {
                 }
                 add(r,complete,40)
                 add(setCard,r)
+                add(setCard,text(basisLabel(s),12f,true,accent).apply {
+                    setPadding(dp(5),dp(6),dp(5),dp(6))
+                    setOnClickListener {weightBasisDialog(listOf(s)){saveDraft();render()}}
+                })
                 add(setCard,text(if(s.note.isBlank())"+ Bemerkung hinzufügen" else s.note,12f,false,ink).apply {
                     setPadding(dp(5),dp(9),dp(5),dp(6))
                     contentDescription=if(s.note.isBlank())"Bemerkung zu Satz $number hinzufügen" else "Bemerkung zu Satz $number bearbeiten: "+s.note
@@ -847,7 +953,7 @@ class MainActivity : Activity() {
             }
             val controls=row()
             controls.addView(button("+ Satz",false) {
-                item.sets.add(SetDraft(weight=item.sets.lastOrNull()?.weight ?: ""))
+                item.sets.add(item.sets.lastOrNull()?.copy(reps="",seconds="",rir="",completed=false,note="") ?: SetDraft(weightPerSide=item.exercise.perSide))
                 saveDraft()
                 render()
             },LinearLayout.LayoutParams(0,dp(44),1f))
@@ -1058,6 +1164,7 @@ class MainActivity : Activity() {
     private fun catalog() {
         if(draft!=null){add(page,text("Übungskatalog nach Abschluss des Trainings bearbeiten."));return}
         add(page,button("+ Eigene Übung"){exerciseDialog(null)})
+        add(page,button("Hantelstangen verwalten",false){barsDialog()})
         gap(page,8)
         val search=edit(catalogQuery,"Übung, Kategorie oder Gerät suchen")
         add(page,search);gap(page,8)
@@ -1094,6 +1201,51 @@ class MainActivity : Activity() {
         }
         watch(search){catalogQuery=it;populate()}
         populate()
+    }
+
+    private fun barsDialog() {
+        if(draft!=null){info("Bitte zuerst das laufende Training beenden.");return}
+        val content=column().apply {setPadding(dp(12),dp(8),dp(12),dp(8))}
+        val scroll=ScrollView(this);scroll.addView(content)
+        val dialog=AlertDialog.Builder(this).setTitle("Hantelstangen").setView(scroll)
+            .setNegativeButton("Schließen",null).create()
+        add(content,button("+ Hantelstange"){dialog.dismiss();barEditDialog(null)})
+        for(bar in store.bars(true)) {
+            val c=card(content)
+            add(c,text(bar.name+" · "+formatNumber(bar.kg)+" kg"+(if(bar.archived)" · archiviert" else ""),15f,true))
+            val controls=row()
+            controls.addView(button("Bearbeiten",false){dialog.dismiss();barEditDialog(bar)},LinearLayout.LayoutParams(0,-2,1f))
+            controls.addView(button(if(bar.archived)"Wiederherstellen" else "Löschen",false){
+                if(bar.archived) {
+                    store.saveBar(bar.copy(archived=false));dialog.dismiss();barsDialog()
+                } else AlertDialog.Builder(this).setTitle("Hantelstange löschen?")
+                    .setMessage("Bereits verwendete Stangen werden archiviert. Historische Gewichte bleiben unverändert.")
+                    .setNegativeButton("Abbrechen",null).setPositiveButton("Löschen"){_,_->
+                        store.deleteBar(bar.id);dialog.dismiss();barsDialog()
+                    }.show()
+            },LinearLayout.LayoutParams(0,-2,1f))
+            add(c,controls)
+        }
+        dialog.show()
+    }
+
+    private fun barEditDialog(old:Hantelstange?) {
+        val content=column().apply {setPadding(dp(16),dp(8),dp(16),dp(8))}
+        val name=edit(old?.name ?: "","Bezeichnung")
+        val kg=edit(old?.kg?.let {formatNumber(it)} ?: "","Eigengewicht (kg)",true)
+        add(content,name);gap(content,6);add(content,kg)
+        val dialog=AlertDialog.Builder(this).setTitle(if(old==null)"Hantelstange hinzufügen" else "Hantelstange bearbeiten")
+            .setView(content).setNegativeButton("Abbrechen"){_,_->barsDialog()}.setPositiveButton("Speichern",null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                try {
+                    val value=kg.text.toString().trim().replace(',','.').toDoubleOrNull() ?: error("Ungültiges Eigengewicht.")
+                    store.saveBar(Hantelstange(old?.id ?: 0L,name.text.toString(),value,old?.archived ?: false))
+                    dialog.dismiss();barsDialog()
+                } catch(e:Exception){info(e.message ?: "Speichern fehlgeschlagen.")}
+            }
+        }
+        dialog.show()
     }
 
     private fun exerciseDialog(old:Exercise?) {
@@ -1138,7 +1290,7 @@ class MainActivity : Activity() {
         gap(box,9);add(box,text("Geräte",13f,true))
         val eq=edit(old?.equipment ?: "","z. B. Langhantel, Bank");add(box,eq)
         val perSide=CheckBox(this).apply {
-            text="Gewicht pro Seite erfassen";isChecked=old?.perSide ?: true
+            text="Standardvorschlag: Gewicht pro Seite";isChecked=old?.perSide ?: true
         }
         add(box,perSide)
         val archived=CheckBox(this).apply {
@@ -1342,7 +1494,7 @@ class MainActivity : Activity() {
         val entries=store.sets(s.id).filter {it.exerciseId==ex.id}
         val body=entries.joinToString("\n") {
             "Satz ${it.number}: "+(if(ex.kind=="time")"${it.seconds ?: 0}s"
-            else "${it.weight?.let {w->formatNumber(w)} ?: "–"} kg / ${it.reps ?: 0} Wdh.")+
+            else it.weightLabel()+" / "+(it.reps ?: 0)+" Wdh.")+
                 (it.rir?.let {r->" · RIR "+formatNumber(r)} ?: "")+
                 (if(it.note.isBlank())"" else "\nBemerkung: "+it.note)
         }
@@ -1366,7 +1518,7 @@ class MainActivity : Activity() {
                     set.reps?.toString() ?: "",
                     set.seconds?.toString() ?: "",
                     set.rir?.let {formatNumber(it)} ?: "",
-                    true,set.note
+                    true,set.note,set.weightPerSide,set.barId,set.barName,set.barKg
                 )
             }.toMutableList(),setNumberOffset=entry.value.minOf {it.number}-1)
         }.toMutableList()
@@ -1406,6 +1558,8 @@ class MainActivity : Activity() {
                     val r=row()
                     add(r,text((item.setNumberOffset+index+1).toString()+".",13f,true),28)
                     if(item.exercise.kind=="time") {
+                        val kg=edit(set.weight,"kg",true)
+                        add(r,kg,64);watch(kg){set.weight=it}
                         val secs=edit(set.seconds,"Sek.",true)
                         add(r,secs,75);watch(secs){set.seconds=it}
                     } else {
@@ -1425,6 +1579,7 @@ class MainActivity : Activity() {
                     }
                     add(r,done,46)
                     add(c,r)
+                    add(c,button(basisLabel(set),false){weightBasisDialog(listOf(set)){refreshRows()}})
                     add(c,button(if(set.note.isBlank())"+ Bemerkung zu Satz "+(index+1)
                         else "✎ Bemerkung bearbeiten",false){
                         noteDialog(set){refreshRows()}
@@ -1434,7 +1589,7 @@ class MainActivity : Activity() {
                 }
                 val actions=row()
                 actions.addView(button("+ Satz",false) {
-                    item.sets.add(SetDraft(weight=item.sets.lastOrNull()?.weight ?: ""))
+                    item.sets.add(item.sets.lastOrNull()?.copy(reps="",seconds="",rir="",completed=false,note="") ?: SetDraft(weightPerSide=item.exercise.perSide))
                     refreshRows()
                 },LinearLayout.LayoutParams(0,dp(42),1f))
                 if(item.sets.size>1) {
@@ -1498,12 +1653,12 @@ class MainActivity : Activity() {
             val points=store.sessions(plan,viewingPhaseId).mapNotNull {s->
                 val sets=store.sets(s.id).filter {it.exerciseId==ex.id}
                 val numbers=if(ex.kind=="time")sets.mapNotNull {it.seconds?.toDouble()}
-                    else sets.mapNotNull {it.weight }
+                    else sets.mapNotNull {it.actualWeight }
                 numbers.maxOrNull()?.let {Pair(s.timestamp,it)}
             }
             if(points.isEmpty()) {add(holder,text("Noch keine Messwerte für diese Übung."));return}
             add(holder,text(if(ex.kind=="time")"Maximale Haltedauer (s)" else
-                "Höchstes eingetragenes Gewicht (kg)",13f,false,muted))
+                "Höchstes tatsächliches Gewicht (kg); unklare Altwerte ausgelassen",13f,false,muted))
             add(holder,TrendChartView(points,if(ex.kind=="time")"s" else "kg"),-1,230)
             if(points.size==1) add(holder,text("Die Kurve wächst mit weiteren Trainings.",12f,false,muted))
         }
@@ -1712,7 +1867,7 @@ class MainActivity : Activity() {
         add(help,text("Bedienung",17f,true));gap(help,5)
         add(help,text("Training: zwei Sätze sind voreingestellt. Über „+ Satz“ fügst du weitere hinzu. Vorwerte sind nur Vorschläge; erledigte Sätze mit ✓ bestätigen. RIR ist optional. Angefangene Trainings bleiben auch nach Schließen der App erhalten.",13f))
         gap(help,5)
-        add(help,text("Fortschrittstabelle: Das neueste Training steht immer rechts. Jede Zelle zeigt Gewicht / Wiederholungen oder Sekunden mit „s“.",13f))
+        add(help,text("Fortschrittstabelle: Das neueste Training steht immer rechts. Jede Zelle zeigt tatsächliches Gewicht / Wiederholungen oder Sekunden mit „s“. ? kennzeichnet unbekannten historischen Gewichtsbezug.",13f))
     }
 
     private fun copyToClipboard(label:String,content:String) {

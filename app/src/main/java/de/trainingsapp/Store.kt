@@ -24,20 +24,34 @@ data class TrainingPhase(val id:Long, val name:String, val startedAt:Long, val e
 data class TrainingSet(
     val id: Long, val sessionId: Long, val exerciseId: Long, val number: Int,
     val weight: Double?, val reps: Int?, val seconds: Int?, val rir: Double?,
-    val note:String = ""
-)
+    val note:String = "", val weightPerSide:Boolean?=null,
+    val barId:Long?=null,val barName:String?=null,val barKg:Double?=null
+) {
+    val actualWeight:Double? get() = weight?.let { w -> when(weightPerSide) {
+        false -> w
+        true -> barKg?.let { 2*w+it }
+        null -> null
+    } }
+    fun weightLabel():String = weight?.let { w -> formatNumber(w)+when(weightPerSide) {
+        false -> " kg gesamt"
+        true -> " kg/Seite"+(actualWeight?.let {" = "+formatNumber(it)+" kg gesamt"} ?: " (Stange unbekannt)")
+        null -> " kg (Bezug unbekannt)"
+    } } ?: "–"
+}
+data class Hantelstange(val id:Long,val name:String,val kg:Double,val archived:Boolean=false)
 data class ExerciseSwap(val id:Long,val sessionId:Long,val originalExerciseId:Long,
     val replacementExerciseId:Long,val reason:String,val position:Int)
 data class BodyWeight(val id: Long, val timestamp: Long, val kg: Double)
 data class SetDraft(
     var weight: String = "", var reps: String = "", var seconds: String = "",
-    var rir: String = "", var completed: Boolean = false, var note:String = ""
+    var rir: String = "", var completed: Boolean = false, var note:String = "",
+    var weightPerSide:Boolean?=null,var barId:Long?=null,var barName:String?=null,var barKg:Double?=null
 )
 data class ExerciseDraft(val exercise:Exercise,val sets:MutableList<SetDraft>,
     var replacedById:Long?=null,var replacementReason:String="",var replacementForId:Long?=null,
     var setNumberOffset:Int=0)
 
-class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 5) {
+class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 6) {
     companion object {
         val CATEGORIES = listOf(
             "Beine – kniedominant", "Hüfte & hintere Muskelkette",
@@ -45,7 +59,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 5
             "Rumpf", "Isolationsübungen", "Beweglichkeit & Stabilität",
             "Ausdauer & Kondition"
         )
-        val TABLES = listOf("training_phases", "exercises", "plans", "sessions", "training_sets", "exercise_swaps", "body_weights", "plan_identities", "session_plan_exercises")
+        val TABLES = listOf("training_phases", "exercises", "hantelstangen", "plans", "sessions", "training_sets", "exercise_swaps", "body_weights", "plan_identities", "session_plan_exercises")
     }
 
     override fun onConfigure(db:SQLiteDatabase) {
@@ -136,6 +150,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 5
         installSwapNotes(db)
         installPlanIdentities(db)
         installSessionSnapshots(db)
+        installWeightEquipment(db)
     }
 
     private fun installPhases(db: SQLiteDatabase) {
@@ -166,6 +181,77 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 5
         if(oldVersion < 3) installSwapNotes(db)
         if(oldVersion < 4) installPlanIdentities(db)
         if(oldVersion < 5) installSessionSnapshots(db)
+        if(oldVersion < 6) installWeightEquipment(db)
+    }
+
+    private fun installWeightEquipment(db:SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE IF NOT EXISTS hantelstangen (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+            kg REAL NOT NULL, archived INTEGER NOT NULL DEFAULT 0)""")
+        // Older rows lack a reliable actual weight basis. Never infer it retroactively.
+        db.execSQL("ALTER TABLE training_sets ADD COLUMN weight_per_side INTEGER")
+        db.execSQL("ALTER TABLE training_sets ADD COLUMN bar_id INTEGER REFERENCES hantelstangen(id)")
+        db.execSQL("ALTER TABLE training_sets ADD COLUMN bar_name TEXT")
+        db.execSQL("ALTER TABLE training_sets ADD COLUMN bar_kg REAL")
+    }
+
+    fun bars(includeArchived:Boolean=false):List<Hantelstange> =
+        query("SELECT id,name,kg,archived FROM hantelstangen "+
+            (if(includeArchived)"" else "WHERE archived=0 ")+"ORDER BY name,id") {
+            Hantelstange(it.getLong(0),it.getString(1),it.getDouble(2),it.getInt(3)!=0)
+        }
+
+    fun saveBar(bar:Hantelstange):Long {
+        require(bar.name.isNotBlank() && bar.name.trim().length<=128) {"Bitte einen Stangennamen eingeben (max. 128 Zeichen)."}
+        require(bar.kg.isFinite() && bar.kg>0 && bar.kg<=1000) {"Ungültiges Eigengewicht."}
+        val v=ContentValues().apply {put("name",bar.name.trim());put("kg",bar.kg);put("archived",if(bar.archived)1 else 0)}
+        if(bar.id<=0)return writableDatabase.insertOrThrow("hantelstangen",null,v)
+        require(writableDatabase.update("hantelstangen",v,"id=?",arrayOf(bar.id.toString()))==1) {"Stange nicht gefunden."}
+        return bar.id
+    }
+
+    fun deleteBar(id:Long) {
+        val db=writableDatabase
+        db.beginTransaction()
+        try {
+            val used=db.rawQuery("SELECT 1 FROM training_sets WHERE bar_id=? LIMIT 1",arrayOf(id.toString())).use {it.moveToFirst()}
+            if(used)db.execSQL("UPDATE hantelstangen SET archived=1 WHERE id=?",arrayOf(id))
+            else db.delete("hantelstangen","id=?",arrayOf(id.toString()))
+            db.setTransactionSuccessful()
+        } finally {db.endTransaction()}
+    }
+
+    private fun validateBasis(row:SetDraft,strict:Boolean) {
+        if(row.weight.isBlank())return
+        if(strict) require(row.weightPerSide!=null) {"Bitte den Gewichtsbezug auswählen."}
+        if(row.weightPerSide==true) {
+            require(row.barId!=null && row.barName?.isNotBlank()==true && row.barKg?.let {it.isFinite() && it>0 && it<=1000}==true) {"Bitte eine Hantelstange auswählen."}
+            require(bars(true).any {it.id==row.barId}) {"Hantelstange nicht gefunden."}
+        }
+    }
+
+    private fun ContentValues.putWeightBasis(row:SetDraft) {
+        if(row.weight.isBlank())return
+        row.weightPerSide?.let {put("weight_per_side",if(it)1 else 0)}
+        if(row.weightPerSide==true) {
+            row.barId?.let {put("bar_id",it)}
+            row.barName?.let {put("bar_name",it)}
+            row.barKg?.let {put("bar_kg",it)}
+        }
+    }
+
+
+    private fun recKey(phaseId:Long,plan:String)="recommendation:"+phaseId+":"+plan
+    fun pendingRecommendation(phaseId:Long,plan:String):TrainingRecommendation? {
+        val raw=query("SELECT value FROM app_metadata WHERE key=?",arrayOf(recKey(phaseId,plan))) {it.getString(0)}.firstOrNull() ?: return null
+        return try {TrainingRecommendation.parse(raw).validate(this)} catch(_:Exception) {null}
+    }
+    fun saveRecommendation(rec:TrainingRecommendation) {
+        val checked=rec.validate(this)
+        writableDatabase.execSQL("INSERT OR REPLACE INTO app_metadata(key,value) VALUES(?,?)",arrayOf(recKey(rec.phaseId,rec.planId),checked.toJson()))
+    }
+    fun clearRecommendation(phaseId:Long,plan:String) {
+        writableDatabase.delete("app_metadata","key=?",arrayOf(recKey(phaseId,plan)))
     }
 
     private fun <T> query(sql: String, args: Array<String> = emptyArray(), map: (Cursor) -> T): List<T> {
@@ -351,13 +437,14 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 5
         fun mode(p:PlannedExercise, rows:List<TrainingSet>):PerformanceIndex.Kind? {
             if(p.kind=="time") return PerformanceIndex.Kind.TIME
             if(rows.isEmpty())return null
-            if(rows.all {(it.weight ?: 0.0)>0.0}) return PerformanceIndex.Kind.WEIGHTED
-            if(rows.all {(it.weight ?: 0.0)==0.0}) return PerformanceIndex.Kind.REPS
+            if(rows.any {it.weight!=null && it.actualWeight==null})return null
+            if(rows.all {(it.actualWeight ?: 0.0)>0.0}) return PerformanceIndex.Kind.WEIGHTED
+            if(rows.all {(it.actualWeight ?: 0.0)==0.0}) return PerformanceIndex.Kind.REPS
             return null
         }
         fun value(p:PlannedExercise,rows:List<TrainingSet>,kind:PerformanceIndex.Kind) =
             PerformanceIndex.ExerciseValue(p.id,kind,p.target,rows.map {
-                PerformanceIndex.SetValue(it.number,it.weight,it.reps,it.seconds)
+                PerformanceIndex.SetValue(it.number,it.actualWeight,it.reps,it.seconds)
             })
         return snapshots.associate { now ->
             val baseValues=mutableListOf<PerformanceIndex.ExerciseValue>()
@@ -365,7 +452,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 5
             for(base in baseline.planned) {
                 if(base.id in baseline.swapped || base.id in now.swapped)continue
                 val current=now.planned.firstOrNull {it.id==base.id} ?: continue
-                if(current.kind!=base.kind || current.perSide!=base.perSide || current.target!=base.target)continue
+                if(current.kind!=base.kind || current.target!=base.target)continue
                 val beforeRows=baseline.rows.filter {it.exerciseId==base.id}
                 val afterRows=now.rows.filter {it.exerciseId==base.id}
                 val beforeKind=mode(base,beforeRows) ?: continue
@@ -467,10 +554,11 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 5
         }.firstOrNull()
 
     fun sets(sessionId:Long):List<TrainingSet> = query(
-        "SELECT id,session_id,exercise_id,set_number,weight,reps,seconds,rir,note FROM training_sets WHERE session_id=? ORDER BY set_number",
+        "SELECT id,session_id,exercise_id,set_number,weight,reps,seconds,rir,note,weight_per_side,bar_id,bar_name,bar_kg FROM training_sets WHERE session_id=? ORDER BY set_number",
         arrayOf(sessionId.toString())) { c ->
         TrainingSet(c.getLong(0),c.getLong(1),c.getLong(2),c.getInt(3),
-            c.optDouble(4),c.optInt(5),c.optInt(6),c.optDouble(7),c.getString(8) ?: "")
+            c.optDouble(4),c.optInt(5),c.optInt(6),c.optDouble(7),c.getString(8) ?: "",
+            c.optInt(9)?.let {it!=0},if(c.isNull(10))null else c.getLong(10),c.getString(11),c.optDouble(12))
     }
     fun exerciseSwaps(sessionId:Long):List<ExerciseSwap> =
         query("""SELECT id,session_id,original_exercise_id,replacement_exercise_id,reason,position
@@ -486,11 +574,11 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 5
     fun progressDirection(session:TrainingSession,exercise:Exercise):Int {
         val previousId=query("""SELECT t.session_id FROM training_sets t
             JOIN sessions s ON s.id=t.session_id
-            WHERE t.exercise_id=? AND s.plan=? AND
+            WHERE t.exercise_id=? AND s.plan=? AND s.phase_id=? AND
               (s.timestamp<? OR (s.timestamp=? AND s.id<?))
             GROUP BY t.session_id
             ORDER BY s.timestamp DESC,s.id DESC LIMIT 1""",
-            arrayOf(exercise.id.toString(),session.plan,session.timestamp.toString(),
+            arrayOf(exercise.id.toString(),session.plan,session.phaseId.toString(),session.timestamp.toString(),
                 session.timestamp.toString(),session.id.toString())) { it.getLong(0) }
             .firstOrNull() ?: return 0
         val before=sets(previousId).filter {it.exerciseId==exercise.id}.sortedBy {it.number}
@@ -510,8 +598,8 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 5
                 val b=old.reps ?: return 0
                 if(a>b)improved=true else if(a<b)reduced=true
                 if(current.weight!=null || old.weight!=null) {
-                    val c=current.weight ?: return 0
-                    val d=old.weight ?: return 0
+                    val c=current.actualWeight ?: return 0
+                    val d=old.actualWeight ?: return 0
                     if(c>d+0.00001)improved=true else if(c<d-0.00001)reduced=true
                 }
             }
@@ -538,7 +626,9 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 5
             arrayOf(exerciseId.toString())) { it.getLong(0) }
         return if(ids.isEmpty()) emptyList() else sets(ids[0]).filter { it.exerciseId==exerciseId }
     }
-    fun newDraft(plan:String,phaseId:Long=activePhase()?.id ?: 1L,before:Long=System.currentTimeMillis()):MutableList<ExerciseDraft> = planEntries(plan,phaseId).map { (exercise, count) ->
+    fun newDraft(plan:String,phaseId:Long=activePhase()?.id ?: 1L,before:Long=System.currentTimeMillis()):MutableList<ExerciseDraft> {
+        val recommendation=pendingRecommendation(phaseId,plan)?.takeIf {(session(it.sourceId)?.timestamp ?: Long.MAX_VALUE)<=before}
+        return planEntries(plan,phaseId).map { (exercise, count) ->
         val previous=previousPlanSets(exercise.id,plan,phaseId,before)
         val rows=(0 until count.coerceIn(1,BackupValidation.MAX_TARGET_SETS)).map { i ->
             val last=previous.firstOrNull {it.number==i+1}
@@ -546,11 +636,20 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 5
                 last?.weight?.let { formatNumber(it) } ?: "",
                 last?.reps?.toString() ?: "",
                 last?.seconds?.toString() ?: "",
-                "" // RIR is never suggested as if measured today.
-            )
+                "", // RIR is never suggested as if measured today.
+                weightPerSide=if(last==null)exercise.perSide else last.weightPerSide,
+                barId=last?.barId,barName=last?.barName,barKg=last?.barKg
+            ).also { row ->
+                if(row.weightPerSide==true) {
+                    val bar=bars().firstOrNull {it.id==row.barId}
+                    row.barId=bar?.id;row.barName=bar?.name;row.barKg=bar?.kg
+                }
+                recommendation?.applyTo(row,exercise.id,i+1)
+            }
         }.toMutableList()
         ExerciseDraft(exercise,rows)
-    }.toMutableList()
+        }.toMutableList()
+    }
 
     // Only explicitly confirmed sets can enter the training history.
     // The suggestions shown in the UI are never treated as completed sets.
@@ -569,6 +668,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 5
             }
             val weight=row.weight.trim().replace(',','.').toDoubleOrNull()
             val rir=row.rir.trim().replace(',','.').toDoubleOrNull()
+            validateBasis(row,true)
             require(row.weight.isBlank() || (weight!=null && weight.isFinite() && weight in 0.0..100_000.0)) {
                 "Ungültiges Gewicht bei ${exercise.name}."
             }
@@ -577,6 +677,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 5
             }
         }
 
+        val recommendation=pendingRecommendation(phaseId,plan)?.takeIf {(session(it.sourceId)?.timestamp ?: Long.MAX_VALUE)<=timestamp}
         val db=writableDatabase
         db.beginTransaction()
         try {
@@ -601,6 +702,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 5
                     seconds?.let { put("seconds",it) }
                     row.rir.trim().replace(',','.').toDoubleOrNull()?.let { put("rir",it) }
                     put("note",row.note)
+                     putWeightBasis(row)
                 })
             }
             entries.forEachIndexed {position,entry ->
@@ -614,6 +716,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 5
                     })
                 }
             }
+            if(recommendation!=null)clearRecommendation(phaseId,plan)
             db.setTransactionSuccessful()
             return sessionId
         } finally { db.endTransaction() }
@@ -680,6 +783,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 5
             require(value!=null && value>0) {"Ungültiger Satz bei \${ex.name}."}
             val weight=set.weight.trim().replace(',','.').toDoubleOrNull()
             val rir=set.rir.trim().replace(',','.').toDoubleOrNull()
+            validateBasis(set,false)
             require(set.weight.isBlank() || (weight!=null && weight.isFinite() && weight in 0.0..100_000.0)) {"Ungültiges Gewicht."}
             require(set.rir.isBlank() || (rir!=null && rir.isFinite() && rir in 0.0..10_000.0)) {"Ungültiger RIR-Wert."}
         }
@@ -699,6 +803,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 5
                     set.seconds.trim().toIntOrNull()?.let {put("seconds",it)}
                     set.rir.trim().replace(',','.').toDoubleOrNull()?.let {put("rir",it)}
                     put("note",set.note)
+                     putWeightBasis(set)
                 })
             }
             db.setTransactionSuccessful()
@@ -709,13 +814,14 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 5
         val all=sets(sessionId).filter {it.exerciseId==exercise.id}.sortedBy {it.number}
         if(all.isEmpty()) return "–"
         if(exercise.kind=="time") return all.joinToString("-") { (it.seconds ?: 0).toString()+"s" }
-        val weights=all.map {it.weight}.distinct()
+        fun label(set:TrainingSet)=set.actualWeight?.let {formatNumber(it)} ?: set.weight?.let {"?"+formatNumber(it)} ?: "–"
+        val weights=all.map {label(it)}.distinct()
         val reps=all.joinToString("-") { (it.reps ?: 0).toString() }
         return if(weights.size<=1) {
-            val w=weights.firstOrNull()?.let {formatNumber(it)} ?: "–"
+            val w=weights.firstOrNull() ?: "–"
             "$w / $reps"
         } else all.joinToString(" · ") {
-            (it.weight?.let { w -> formatNumber(w) } ?: "–") + "/" + (it.reps ?: 0)
+            label(it) + "/" + (it.reps ?: 0)
         }
     }
     fun rows(table:String):List<List<Any?>> {
@@ -738,7 +844,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 5
         }
     }
     fun backupJson():String {
-        val root=JSONObject().put("format","TrainingsappBackup").put("version",4)
+        val root=JSONObject().put("format","TrainingsappBackup").put("version",5)
         for(t in TABLES) {
             val columns=columns(t)
             val list=JSONArray()
@@ -788,6 +894,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 5
             }
             // A surviving SharedPreferences draft from before a process death
             // cannot attach itself to the newly restored IDs after this commit.
+            db.delete("app_metadata","key LIKE ?",arrayOf("recommendation:%"))
             db.execSQL("INSERT OR REPLACE INTO app_metadata(key,value) VALUES(?,?)",
                 arrayOf("generation",java.util.UUID.randomUUID().toString()))
             BackupValidation.checkInterrupted()

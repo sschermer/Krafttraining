@@ -19,7 +19,7 @@ public final class BackupValidation {
     private static final long MAX_ID = 1_000_000_000_000L;
     private static final long MIN_TIMESTAMP = -2_208_988_800_000L; // 1900-01-01
     private static final long MAX_TIMESTAMP = 253_402_300_799_999L; // 9999-12-31
-    private static final String[] TABLES = {"training_phases", "exercises", "plans",
+    private static final String[] TABLES = {"training_phases", "exercises", "hantelstangen", "plans",
         "sessions", "training_sets", "exercise_swaps", "body_weights", "plan_identities", "session_plan_exercises"};
     private static final Pattern JSON_NUMBER = Pattern.compile("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?");
 
@@ -41,7 +41,7 @@ public final class BackupValidation {
             "Keine gültige JSON-Sicherung.");
         JSONObject root = (JSONObject) value;
         require("TrainingsappBackup".equals(root.opt("format")), "Keine gültige Trainingsapp-Sicherung.");
-        int version = (int) integer(root, "version", 1, 4, null, "Sicherung");
+        int version = (int) integer(root, "version", 1, 5, null, "Sicherung");
         if (version == 1 && !root.has("training_phases")) {
             root.put("training_phases", new JSONArray().put(new JSONObject()
                 .put("id", 1).put("name", "Trainingsphase 1")
@@ -71,6 +71,10 @@ public final class BackupValidation {
             root.put("session_plan_exercises", new JSONArray());
         }
 
+        if (version < 5) {
+            require(!root.has("hantelstangen"), "Neuere Datenfelder in älterer Sicherung.");
+            root.put("hantelstangen", new JSONArray());
+        }
         Map<String, Set<Long>> ids = new HashMap<>();
         int total = 0;
         for (String table : TABLES) {
@@ -129,6 +133,7 @@ public final class BackupValidation {
             JSONObject row = sets.getJSONObject(i);
             reference(row, "session_id", ids.get("sessions"), "training_sets");
             reference(row, "exercise_id", ids.get("exercises"), "training_sets");
+            if (!row.isNull("bar_id")) reference(row, "bar_id", ids.get("hantelstangen"), "training_sets");
             long sessionId = row.getLong("session_id");
             int size = sessionSizes.getOrDefault(sessionId, 0) + 1;
             require(size <= 5_000, "Eine Trainingseinheit enthält zu viele Sätze.");
@@ -156,7 +161,7 @@ public final class BackupValidation {
             require(size <= 1_000, "Historischer Trainingsplan ist zu groß.");
             snapshotSizes.put(sessionId, size);
         }
-        root.put("version", 4);
+        root.put("version", 5);
         checkInterrupted();
         return root;
     }
@@ -175,6 +180,11 @@ public final class BackupValidation {
                 require("reps".equals(kind) || "time".equals(kind), "Ungültige Übungsart.");
                 string(row, "equipment", 2_048, "", table);
                 bool(row, "per_side", 1, table);
+                bool(row, "archived", 0, table);
+                break;
+            case "hantelstangen":
+                require(!string(row, "name", 128, null, table).trim().isEmpty(), "Leerer Stangenname.");
+                real(row, "kg", Double.MIN_VALUE, 1000, table);
                 bool(row, "archived", 0, table);
                 break;
             case "plans":
@@ -201,6 +211,19 @@ public final class BackupValidation {
                 optionalInteger(row, "seconds", 0, 31_536_000, table);
                 optionalReal(row, "rir", 0, 10_000, table);
                 string(row, "note", 16_384, "", table);
+                if(version < 5) {
+                    require(!row.has("weight_per_side") && !row.has("bar_id") && !row.has("bar_name") && !row.has("bar_kg"), "Neuere Gewichtsfelder in älterer Sicherung.");
+                }
+                optionalInteger(row, "weight_per_side", 0, 1, table);
+                optionalInteger(row, "bar_id", 1, MAX_ID, table);
+                optionalReal(row, "bar_kg", Double.MIN_VALUE, 1000, table);
+                if (!row.isNull("weight_per_side") && row.getInt("weight_per_side")==1) {
+                    require(!row.isNull("bar_id") && !row.isNull("bar_kg"), "Hantelstange fehlt.");
+                    require(!string(row, "bar_name", 128, null, table).trim().isEmpty(), "Stangenname fehlt.");
+                } else {
+                    require(row.isNull("bar_id") && row.isNull("bar_name") && row.isNull("bar_kg"), "Widersprüchlicher Gewichtsbezug.");
+                    row.put("bar_name", JSONObject.NULL);
+                }
                 break;
             case "exercise_swaps":
                 integer(row, "session_id", 1, MAX_ID, null, table);
@@ -307,7 +330,7 @@ public final class BackupValidation {
     }
 
     /** Bound bytes and nesting before JSONTokener can allocate recursively. */
-    private static void checkDocumentBounds(String text) {
+    static void checkDocumentBounds(String text) {
         require(text != null && !text.isEmpty(), "Die Sicherung ist leer.");
         require(text.length() <= MAX_BACKUP_BYTES, "Die Sicherung ist größer als 32 MiB.");
         long bytes = 0;
