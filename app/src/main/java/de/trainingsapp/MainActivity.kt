@@ -172,8 +172,8 @@ class MainActivity : Activity() {
                 }
             }
             if(restored.isNotEmpty()) {
-                activePlan=root.optString("plan","A")
                 activePhaseId=root.optLong("phaseId",1L)
+                activePlan=store.resolveLocalPlanKey(activePhaseId,root.optString("plan","A"))
                 require(store.planIdentities(activePhaseId).any {it.key==activePlan}) {"Unbekannter Plan im Entwurf."}
                 workoutTimestamp=root.optLong("trainingDate",System.currentTimeMillis())
                 workoutCardio=root.optBoolean("cardio",false)
@@ -525,6 +525,7 @@ class MainActivity : Activity() {
             val line=row()
             val left=column()
             add(left,text(identity.name,17f,true))
+            add(left,text("Plan-ID: "+identity.key,11f,false,muted))
             add(left,text(exercises.size.toString()+" Übungen · "+(last?.let {date(it.timestamp,true)} ?: "noch nie"),
                 12f,false,muted))
             line.addView(left,LinearLayout.LayoutParams(0,-2,1f))
@@ -1019,6 +1020,7 @@ class MainActivity : Activity() {
                 val details=column()
                 val entries=store.planEntries(identity.key,phase.id)
                 add(details,text(identity.name,17f,true))
+                add(details,text("Plan-ID: "+identity.key,11f,false,muted))
                 add(details,text(entries.size.toString()+" Übungen · "+entries.sumOf {it.second}+" Sätze",12f,false,muted))
                 line.addView(details,LinearLayout.LayoutParams(0,-2,1f))
                 details.setOnClickListener {planEditor(phase.id,identity)}
@@ -1039,7 +1041,7 @@ class MainActivity : Activity() {
     }
 
     private fun planNameDialog(phaseId:Long,identity:Store.PlanIdentity?,duplicate:Boolean) {
-        val name=edit(if(duplicate)identity?.name.orEmpty()+" Kopie" else identity?.name.orEmpty(),"Name")
+        val name=edit(if(duplicate)identity?.name.orEmpty()+" Kopie" else identity?.name ?: ("Training "+store.nextPlanKey(phaseId)),"Name")
         val dialog=AlertDialog.Builder(this)
             .setTitle(if(duplicate)"Trainingsplan duplizieren" else if(identity==null)"Neuer Trainingsplan" else "Trainingsplan umbenennen")
             .setView(name).setNegativeButton("Abbrechen",null).setPositiveButton("Speichern",null).create()

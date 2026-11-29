@@ -2,7 +2,16 @@
 
 Native Android-App (Kotlin) zur lokalen Erfassung von Krafttraining.
 
-Aktueller Stand: **1.1.0 – Hantelstangen und GPT-Empfehlungen (Vorabversion)**.
+Aktueller Stand: **1.2.0 – Plan-IDs und erweiterte Trainingsauswertung (Vorabversion)**.
+
+## Version 1.2.0
+
+- Feste, phasenbezogene Buchstaben-IDs A, B, C … Z, AA, AB … für Trainingspläne; Anzeigenamen bleiben frei änderbar. Neue Phasen starten bei A (leere A/B-Pläne wie bisher); kopierte Pläne werden in der neuen Phase neu ab A nummeriert.
+- Migration vorhandener UUIDs pro Phase in Reihenfolge der Planpositionen; Trainings-, Übungs- und Satz-IDs bleiben erhalten. Lokale begonnene Trainings und gespeicherte Empfehlungen werden mitgeführt. Nach einem Update bei extern kopierten UUID-Empfehlungen bitte neu exportieren.
+- SQLite-Schema 7, Sicherungsformat 6; Sicherungen der Versionen 1–5 bleiben importierbar.
+- Einzeltraining-JSON Schema 4 und Textexporte: historische Soll-Übungen und Satzanzahlen (fehlende Snapshots explizit unbekannt), Leistungsindex inklusive Referenz und Berechnungsgrundlage, Zeitzone, präzise Zeitstempel, aktueller Plan und aktuelle GPT-Vorbelegung getrennt von tatsächlich absolvierten Sätzen.
+- JSON-Empfehlungsimport bleibt unverändert Schema 1.
+
 
 ## Version 1.1.0
 
