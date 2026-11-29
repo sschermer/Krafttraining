@@ -19,9 +19,9 @@ object DataExport {
         val timestampFormat=SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX",Locale.GERMANY)
         val result=org.json.JSONObject()
             .put("format","TrainingsappSingleWorkout")
-            .put("schemaVersion",2)
+            .put("schemaVersion",3)
             .put("exportedAt",timestampFormat.format(Date()))
-            .put("notes","Ein einzelnes Krafttraining. Gewicht ist in kg angegeben; 'proSeite' bezeichnet die Gewichtseinheit. RIR ist optional.")
+            .put("notes","Ein einzelnes Krafttraining. Gewicht ist in kg angegeben; Gewichtsbezug und Hantelstange sind satzbezogen; null bedeutet unbekannt. RIR ist optional.")
         val context=org.json.JSONObject()
             .put("id",session.id)
             .put("datum",timestampFormat.format(Date(session.timestamp)))
@@ -43,12 +43,17 @@ object DataExport {
                 .put("name",exercise?.name ?: "Unbekannte Übung")
                 .put("kategorie",exercise?.category ?: "")
                 .put("typ",if(exercise?.kind=="time")"Haltedauer" else "Wiederholungen")
-                .put("gewichtProSeite",exercise?.perSide ?: false)
+                .put("gewichtProSeiteStandard",exercise?.perSide ?: false)
             val items=org.json.JSONArray()
             for(set in rows.sortedBy {it.number}) {
                 val entry=org.json.JSONObject()
                     .put("satz",set.number)
                     .put("gewichtKg",set.weight ?: org.json.JSONObject.NULL)
+                    .put("gewichtProSeite",set.weightPerSide ?: org.json.JSONObject.NULL)
+                    .put("hantelstangeId",set.barId ?: org.json.JSONObject.NULL)
+                    .put("hantelstangeName",set.barName ?: org.json.JSONObject.NULL)
+                    .put("hantelstangeEigengewichtKg",set.barKg ?: org.json.JSONObject.NULL)
+                    .put("tatsaechlichesGewichtKg",set.actualWeight ?: org.json.JSONObject.NULL)
                     .put("wiederholungen",set.reps ?: org.json.JSONObject.NULL)
                     .put("sekunden",set.seconds ?: org.json.JSONObject.NULL)
                     .put("rir",set.rir ?: org.json.JSONObject.NULL)
@@ -69,6 +74,8 @@ object DataExport {
                 .put("grund",event.reason))
         }
         result.put("uebungswechsel",swaps)
+        result.put("hantelstangen",org.json.JSONArray().also { arr -> store.bars().forEach {arr.put(org.json.JSONObject().put("id",it.id).put("name",it.name).put("eigengewichtKg",it.kg))} })
+        result.put("aktuellerPlan",org.json.JSONArray().also {arr -> store.planEntries(session.plan,session.phaseId).forEach {(ex,n)->arr.put(org.json.JSONObject().put("uebungId",ex.id).put("name",ex.name).put("zielsaetze",n))} })
         return result.toString(2).toByteArray(Charsets.UTF_8)
     }
 
@@ -89,8 +96,10 @@ object DataExport {
         return buildString {
             append("TRAININGSAPP - EINZELTRAINING ZUR AUSWERTUNG\n")
             append("Exportiert: ").append(date(System.currentTimeMillis())).append("\n")
-            append("Format: lesbarer Text, entspricht Einzeltraining-JSON Schema 2\n\n")
+            append("Format: lesbarer Text, entspricht Einzeltraining-JSON Schema 3\n\n")
             appendWorkoutText(store,session,this)
+            appendCurrentPlan(store,session,this)
+            appendBars(store,this)
         }
     }
 
@@ -99,8 +108,11 @@ object DataExport {
         out.append("Training-ID: ").append(session.id).append("\n")
         out.append("Trainingsdatum: ").append(date(session.timestamp)).append("\n")
         out.append("Trainingstyp: ").append(store.planName(session.plan,session.phaseId)).append("\n")
+        out.append("planId: ").append(session.plan).append("\n")
         out.append("Trainingsphase: ").append(phase?.name ?: "Phase "+session.phaseId)
             .append(" (ID ").append(session.phaseId).append(")\n")
+        out.append("trainingsphaseId: ").append(session.phaseId).append("\n")
+        out.append("quellTrainingId: ").append(session.id).append("\n")
         out.append("Kondition vor dem Krafttraining: ")
             .append(if(session.cardio)"Ja" else "Nein").append("\n")
         out.append("Konditionsart: ").append(session.cardioType.ifBlank { "Nicht angegeben" }).append("\n")
@@ -115,9 +127,7 @@ object DataExport {
             out.append("  Kategorie: ").append(exercise?.category ?: "Unbekannt").append("\n")
             out.append("  Typ: ").append(if(exercise?.kind=="time")"Haltedauer" else "Wiederholungen")
                 .append("\n")
-            out.append("  Gewicht bezogen auf: ")
-                .append(if(exercise?.perSide==true)"pro Seite" else "gesamte Uebung")
-                .append("\n")
+            out.append("  Gewichtsbezug: pro Satz angegeben; Gesamtgewicht bezeichnet bei Kurzhanteln eine einzelne Hantel.\n")
             for(set in sets.sortedBy { it.number }) {
                 out.append("  Satz ").append(set.number).append(": ")
                 if(exercise?.kind=="time") {
@@ -126,6 +136,12 @@ object DataExport {
                 } else {
                     out.append("Gewicht: ").append(set.weight?.let {formatNumber(it)} ?: "Nicht angegeben")
                         .append(" kg | Wiederholungen: ").append(set.reps?.toString() ?: "Nicht angegeben")
+                }
+                if(set.weight!=null) {
+                    out.append(" | gewichtProSeite: ").append(set.weightPerSide?.toString() ?: "unbekannt")
+                    if(set.barId!=null)out.append(" | hantelstangeId: ").append(set.barId)
+                        .append(" | Stange: ").append(set.barName).append(" | hantelstangeEigengewichtKg: ").append(set.barKg)
+                    out.append(" | tatsaechlichesGewichtKg: ").append(set.actualWeight ?: "unbekannt")
                 }
                 out.append(" | RIR: ").append(set.rir?.let {formatNumber(it)} ?: "Nicht angegeben")
                     .append("\n")
@@ -148,6 +164,23 @@ object DataExport {
                 .append(" (ID ").append(swap.replacementExerciseId).append(")\n")
             out.append("  Grund: ").append(swap.reason.ifBlank { "Nicht angegeben" }).append("\n")
         }
+    }
+
+    private fun appendBars(store:Store,out:StringBuilder) {
+        out.append("\nVERFUEGBARE HANTELSTANGEN (aktueller Katalog)\n")
+        if(store.bars().isEmpty())out.append("Keine Hantelstangen angelegt.\n")
+        for(bar in store.bars())out.append("- hantelstangeId: ").append(bar.id).append(" | Name: ").append(bar.name)
+            .append(" | hantelstangeEigengewichtKg: ").append(bar.kg).append("\n")
+    }
+
+    private fun appendCurrentPlan(store:Store,session:TrainingSession,out:StringBuilder) {
+        out.append("\nAKTUELLER TRAININGSPLAN\n")
+        out.append("trainingsphaseId: ").append(session.phaseId).append(" | planId: ").append(session.plan).append("\n")
+        out.append("Phase aktiv: ").append(store.activePhase()?.id==session.phaseId).append("\n")
+        out.append("Jüngstes abgeschlossenes Training dieses Plans: ").append(store.sessions(session.plan,session.phaseId).lastOrNull()?.id ?: "keines").append("\n")
+        for((ex,n) in store.planEntries(session.plan,session.phaseId))out.append("- uebungId: ").append(ex.id).append(" | ").append(ex.name)
+            .append(" | Zielsaetze: ").append(n).append(" | Typ: ").append(if(ex.kind=="time")"Haltedauer" else "Wiederholungen")
+            .append(" | Geraet: ").append(ex.equipment).append("\n")
     }
 
     /**
@@ -177,11 +210,12 @@ object DataExport {
                         .append(" | Zielsaetze: ").append(targetSets)
                         .append(" | Typ: ").append(if(exercise.kind=="time")"Haltedauer" else "Wiederholungen")
                         .append(" | Equipment: ").append(exercise.equipment)
-                        .append(" | Gewicht pro Seite: ").append(if(exercise.perSide)"Ja" else "Nein")
+                        .append(" | Standardvorschlag Gewicht pro Seite: ").append(if(exercise.perSide)"Ja" else "Nein")
                         .append("\n")
                 }
             }
         }
+        appendBars(store,this)
         append("\nTRAININGSVERLAUF (chronologisch)\n")
         val sessions=store.sessions()
         if(sessions.isEmpty())append("Keine abgeschlossenen Trainings vorhanden.\n")
@@ -204,7 +238,7 @@ object DataExport {
                 .append(" | Kategorie: ").append(ex.category)
                 .append(" | Typ: ").append(if(ex.kind=="time")"Haltedauer" else "Wiederholungen")
                 .append(" | Geraet: ").append(ex.equipment)
-                .append(" | Gewicht pro Seite: ").append(if(ex.perSide)"Ja" else "Nein")
+                .append(" | Standardvorschlag Gewicht pro Seite: ").append(if(ex.perSide)"Ja" else "Nein")
                 .append(" | Archiviert: ").append(if(ex.archived)"Ja" else "Nein")
                 .append("\n")
         }
@@ -213,7 +247,7 @@ object DataExport {
     private fun csvCell(value:Any?):String = CsvEncoding.cell(value)
     fun csv(store:Store):ByteArray {
         val header=listOf("Datum","Trainingsphase","Training","Kondition vorher","Art Kondition","Minuten Kondition",
-            "Übung","Satz","Gewicht (kg)","Gewicht pro Seite","Wiederholungen","Sekunden","RIR","Bemerkung")
+            "Übung","Satz","Gewicht (kg)","Gewicht pro Seite","Stangen-ID","Stangenname","Stangengewicht (kg)","Tatsächliches Gewicht (kg)","Wiederholungen","Sekunden","RIR","Bemerkung")
         val lines=mutableListOf(header.joinToString(";") { csvCell(it) })
         for(session in store.sessions()) {
             val all=store.sets(session.id)
@@ -222,7 +256,7 @@ object DataExport {
                 val row=listOf(
                     date(session.timestamp), store.phase(session.phaseId)?.name ?: "Trainingsphase "+session.phaseId, session.plan, if(session.cardio)"Ja" else "Nein",
                     session.cardioType, session.cardioMinutes, e?.name ?: "",
-                    s.number, s.weight, if(e?.perSide==true)"Ja" else "Nein",
+                    s.number, s.weight, s.weightPerSide?.let {if(it)"Ja" else "Nein"} ?: "Unbekannt",s.barId,s.barName,s.barKg,s.actualWeight,
                     s.reps, s.seconds, s.rir, s.note
                 )
                 lines.add(row.joinToString(";") { csvCell(it) })
@@ -285,7 +319,7 @@ object DataExport {
     }
     fun xlsx(store:Store):ByteArray {
         val sheets=Store.TABLES.map { table(store,it) }
-        val names=listOf("Trainingsphasen","Uebungen","Trainingsplaene","Trainingseinheiten","Einzelsaetze","Uebungswechsel","Koerpergewicht","PlanIdentitaeten","HistorischePlanuebungen")
+        val names=listOf("Trainingsphasen","Uebungen","Hantelstangen","Trainingsplaene","Trainingseinheiten","Einzelsaetze","Uebungswechsel","Koerpergewicht","PlanIdentitaeten","HistorischePlanuebungen")
         val out=ByteArrayOutputStream()
         ZipOutputStream(out).use { zip ->
             fun add(path:String,content:String) {

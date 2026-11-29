@@ -2,7 +2,17 @@
 
 Native Android-App (Kotlin) zur lokalen Erfassung von Krafttraining.
 
-Aktueller Stand: **1.0.0 – neue Bedienoberfläche und flexible Trainingsplanung (Vorabversion)**.
+Aktueller Stand: **1.1.0 – Hantelstangen und GPT-Empfehlungen (Vorabversion)**.
+
+## Version 1.1.0
+
+- Hantelstangen im Übungskatalog verwalten; verwendete Stangen werden beim Löschen archiviert.
+- Gewicht pro Satz als Gesamtgewicht oder Scheibengewicht pro Seite erfassen. Stangen-ID, Name und Eigengewicht werden historisch gespeichert. Gesamtgewicht einer symmetrisch beladenen Stange = 2 × Seitengewicht + Stangengewicht.
+- Alte Trainingsdaten bleiben unverändert; unbekannte Gewichtsbezüge sind gekennzeichnet und können in der Historie ausdrücklich korrigiert werden. Unklare Gewichte werden nicht als tatsächliche Gewichte verglichen.
+- Einzeltraining- und vollständiger Zwischenablageexport enthalten die stabilen IDs, Satz-Gewichtsbezüge, aktuellen Hantelstangen und Planinformationen.
+- GPT-Empfehlungen über die Zwischenablage auf der Startseite importieren: Format TrainingsappRecommendation, Schema 1. Prüfung von Quelltraining, Phase, Plan, Übungs-ID, Name, Satz, Gewichtskonvention und Stange. Einzelne Empfehlungen auswählen; Vorbelegung nur für die nächste Einheit desselben Plans, keine automatische Bestätigung von Sätzen. Empfehlungen werden nicht als Historie gesichert und bei einem Backup-Import verworfen.
+- Datenbankschema 6, Backupformat 5; ältere Sicherungen bleiben importierbar.
+
 
 ## Version 1.0.0
 

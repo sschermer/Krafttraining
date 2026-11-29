@@ -1494,7 +1494,7 @@ class MainActivity : Activity() {
         val entries=store.sets(s.id).filter {it.exerciseId==ex.id}
         val body=entries.joinToString("\n") {
             "Satz ${it.number}: "+(if(ex.kind=="time")"${it.seconds ?: 0}s"
-            else "${it.weight?.let {w->formatNumber(w)} ?: "–"} kg / ${it.reps ?: 0} Wdh.")+
+            else it.weightLabel()+" / "+(it.reps ?: 0)+" Wdh.")+
                 (it.rir?.let {r->" · RIR "+formatNumber(r)} ?: "")+
                 (if(it.note.isBlank())"" else "\nBemerkung: "+it.note)
         }
@@ -1653,12 +1653,12 @@ class MainActivity : Activity() {
             val points=store.sessions(plan,viewingPhaseId).mapNotNull {s->
                 val sets=store.sets(s.id).filter {it.exerciseId==ex.id}
                 val numbers=if(ex.kind=="time")sets.mapNotNull {it.seconds?.toDouble()}
-                    else sets.mapNotNull {it.weight }
+                    else sets.mapNotNull {it.actualWeight }
                 numbers.maxOrNull()?.let {Pair(s.timestamp,it)}
             }
             if(points.isEmpty()) {add(holder,text("Noch keine Messwerte für diese Übung."));return}
             add(holder,text(if(ex.kind=="time")"Maximale Haltedauer (s)" else
-                "Höchstes eingetragenes Gewicht (kg)",13f,false,muted))
+                "Höchstes tatsächliches Gewicht (kg); unklare Altwerte ausgelassen",13f,false,muted))
             add(holder,TrendChartView(points,if(ex.kind=="time")"s" else "kg"),-1,230)
             if(points.size==1) add(holder,text("Die Kurve wächst mit weiteren Trainings.",12f,false,muted))
         }
@@ -1867,7 +1867,7 @@ class MainActivity : Activity() {
         add(help,text("Bedienung",17f,true));gap(help,5)
         add(help,text("Training: zwei Sätze sind voreingestellt. Über „+ Satz“ fügst du weitere hinzu. Vorwerte sind nur Vorschläge; erledigte Sätze mit ✓ bestätigen. RIR ist optional. Angefangene Trainings bleiben auch nach Schließen der App erhalten.",13f))
         gap(help,5)
-        add(help,text("Fortschrittstabelle: Das neueste Training steht immer rechts. Jede Zelle zeigt Gewicht / Wiederholungen oder Sekunden mit „s“.",13f))
+        add(help,text("Fortschrittstabelle: Das neueste Training steht immer rechts. Jede Zelle zeigt tatsächliches Gewicht / Wiederholungen oder Sekunden mit „s“. ? kennzeichnet unbekannten historischen Gewichtsbezug.",13f))
     }
 
     private fun copyToClipboard(label:String,content:String) {
