@@ -51,7 +51,7 @@ data class ExerciseDraft(val exercise:Exercise,val sets:MutableList<SetDraft>,
     var replacedById:Long?=null,var replacementReason:String="",var replacementForId:Long?=null,
     var setNumberOffset:Int=0)
 
-class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 6) {
+class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 7) {
     companion object {
         val CATEGORIES = listOf(
             "Beine – kniedominant", "Hüfte & hintere Muskelkette",
@@ -182,7 +182,48 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 6
         if(oldVersion < 4) installPlanIdentities(db)
         if(oldVersion < 5) installSessionSnapshots(db)
         if(oldVersion < 6) installWeightEquipment(db)
+        if(oldVersion < 7) migrateLegacyPlanKeys(db)
     }
+
+    // Only UUID keys are replaced. Keep the numeric row IDs and all session/set IDs.
+    // Called within SQLiteOpenHelper's upgrade transaction, before UI or restoreDraft.
+    private fun migrateLegacyPlanKeys(db:SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS app_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        data class LegacyPlan(val phase:Long,val key:String)
+        val plans=mutableListOf<LegacyPlan>()
+        db.rawQuery("SELECT phase_id,plan_key FROM plan_identities ORDER BY phase_id,position,id",null).use {c->
+            while(c.moveToNext())plans.add(LegacyPlan(c.getLong(0),c.getString(1)))
+        }
+        for((phase,entries) in plans.groupBy {it.phase}) {
+            var next=PlanKeys.next(entries.map {it.key})
+            for(entry in entries.filter {PlanKeys.isUuid(it.key)}) {
+                val key=next
+                next=PlanKeys.successor(next)
+                db.execSQL("UPDATE plan_identities SET plan_key=? WHERE phase_id=? AND plan_key=?",arrayOf<Any>(key,phase,entry.key))
+                db.execSQL("UPDATE plans SET plan=? WHERE phase_id=? AND plan=?",arrayOf<Any>(key,phase,entry.key))
+                db.execSQL("UPDATE sessions SET plan=? WHERE phase_id=? AND plan=?",arrayOf<Any>(key,phase,entry.key))
+                // A persisted draft uses the old key; scope its alias to its original phase.
+                db.execSQL("INSERT OR REPLACE INTO app_metadata(key,value) VALUES(?,?)",
+                    arrayOf("legacyPlan:"+phase+":"+entry.key,key))
+                val oldRecKey=recKey(phase,entry.key)
+                val raw=db.rawQuery("SELECT value FROM app_metadata WHERE key=?",arrayOf(oldRecKey)).use {
+                    if(it.moveToFirst())it.getString(0) else null
+                }
+                if(raw!=null) {
+                    val rec=try {TrainingRecommendation.parse(raw)} catch(_:Exception){null}
+                    if(rec!=null && rec.phaseId==phase && rec.planId==entry.key) {
+                        db.execSQL("INSERT OR REPLACE INTO app_metadata(key,value) VALUES(?,?)",
+                            arrayOf(recKey(phase,key),rec.copy(planId=key).toJson()))
+                    }
+                    db.delete("app_metadata","key=?",arrayOf(oldRecKey))
+                }
+            }
+        }
+    }
+
+    fun resolveLocalPlanKey(phaseId:Long,key:String):String =
+        if(PlanKeys.isLetter(key))key else
+            query("SELECT value FROM app_metadata WHERE key=?",arrayOf("legacyPlan:"+phaseId+":"+key)) {it.getString(0)}.firstOrNull() ?: key
 
     private fun installWeightEquipment(db:SQLiteDatabase) {
         db.execSQL("""CREATE TABLE IF NOT EXISTS hantelstangen (
@@ -311,17 +352,20 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 6
             val id=db.insertOrThrow("training_phases",null,ContentValues().apply {
                 put("name",name.trim());put("started_at",now)
             })
-            if(source!=null) db.execSQL("""INSERT INTO plans(plan,exercise_id,position,target_sets,phase_id)
-                SELECT plan,exercise_id,position,target_sets,? FROM plans WHERE phase_id=?""",
-                arrayOf(id,source.id))
             if(source==null) {
                 db.execSQL("INSERT INTO plan_identities(phase_id,plan_key,name,position) VALUES(?,'A','Training A',0)",arrayOf(id))
                 db.execSQL("INSERT INTO plan_identities(phase_id,plan_key,name,position) VALUES(?,'B','Training B',1)",arrayOf(id))
             }
             if(source!=null) {
-                db.execSQL("""INSERT INTO plan_identities(phase_id,plan_key,name,position)
-                    SELECT ?,plan_key,name,position FROM plan_identities WHERE phase_id=?""",
-                    arrayOf(id,source.id))
+                var key="A"
+                for((position,original) in planIdentities(source.id).withIndex()) {
+                    db.execSQL("INSERT INTO plan_identities(phase_id,plan_key,name,position) VALUES(?,?,?,?)",
+                        arrayOf<Any>(id,key,original.name,position))
+                    db.execSQL("""INSERT INTO plans(plan,exercise_id,position,target_sets,phase_id)
+                        SELECT ?,exercise_id,position,target_sets,? FROM plans WHERE phase_id=? AND plan=?""",
+                        arrayOf<Any>(key,id,source.id,original.key))
+                    key=PlanKeys.successor(key)
+                }
             }
             db.setTransactionSuccessful()
             return TrainingPhase(id,name.trim(),now,null)
@@ -329,7 +373,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 6
     }
 
     /** Stable storage keys remain unchanged when a plan is renamed.
-     * Legacy A/B keys are preserved; new identities are UUIDs.
+     * New keys are sequential letters scoped to the training phase.
      */
     data class PlanIdentity(val key:String, val name:String)
 
@@ -357,6 +401,8 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 6
     fun planName(plan:String,phaseId:Long):String =
         planIdentities(phaseId).firstOrNull { it.key==plan }?.name ?: plan
 
+    fun nextPlanKey(phaseId:Long):String = PlanKeys.next(planIdentities(phaseId).map {it.key})
+
     fun createPlan(phaseId:Long,name:String,copyKey:String?=null):PlanIdentity {
         val cleaned=name.trim()
         require(cleaned.isNotEmpty() && cleaned.length<=128 && cleaned.indexOf('\u0000')<0) { "Bitte gültigen Plannamen eingeben." }
@@ -367,7 +413,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 6
             val existing=planIdentities(phaseId)
             require(existing.none { it.name.equals(cleaned,true) }) { "Der Name ist schon vergeben." }
             require(copyKey==null || existing.any {it.key==copyKey}) { "Vorlage nicht gefunden." }
-            val key=java.util.UUID.randomUUID().toString()
+            val key=PlanKeys.next(existing.map {it.key})
             db.insertOrThrow("plan_identities",null,ContentValues().apply {
                 put("phase_id",phaseId);put("plan_key",key);put("name",cleaned);put("position",existing.size)
             })
@@ -844,7 +890,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 6
         }
     }
     fun backupJson():String {
-        val root=JSONObject().put("format","TrainingsappBackup").put("version",5)
+        val root=JSONObject().put("format","TrainingsappBackup").put("version",6)
         for(t in TABLES) {
             val columns=columns(t)
             val list=JSONArray()
@@ -895,6 +941,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 6
             // A surviving SharedPreferences draft from before a process death
             // cannot attach itself to the newly restored IDs after this commit.
             db.delete("app_metadata","key LIKE ?",arrayOf("recommendation:%"))
+            db.delete("app_metadata","key LIKE ?",arrayOf("legacyPlan:%"))
             db.execSQL("INSERT OR REPLACE INTO app_metadata(key,value) VALUES(?,?)",
                 arrayOf("generation",java.util.UUID.randomUUID().toString()))
             BackupValidation.checkInterrupted()

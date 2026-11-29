@@ -5,6 +5,9 @@ import org.json.JSONException;
 import org.json.JSONObject;
 import org.json.JSONTokener;
 import java.util.HashMap;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -31,7 +34,7 @@ public final class BackupValidation {
         }
     }
 
-    /** Returns a complete version-4 structure; v1/v2 defaults never discard supplied data. */
+    /** Returns a complete version-6 structure; legacy plan IDs are migrated within each phase. */
     public static JSONObject validateAndNormalize(String text) throws JSONException {
         checkInterrupted();
         checkDocumentBounds(text);
@@ -41,7 +44,7 @@ public final class BackupValidation {
             "Keine gültige JSON-Sicherung.");
         JSONObject root = (JSONObject) value;
         require("TrainingsappBackup".equals(root.opt("format")), "Keine gültige Trainingsapp-Sicherung.");
-        int version = (int) integer(root, "version", 1, 5, null, "Sicherung");
+        int version = (int) integer(root, "version", 1, 6, null, "Sicherung");
         if (version == 1 && !root.has("training_phases")) {
             root.put("training_phases", new JSONArray().put(new JSONObject()
                 .put("id", 1).put("name", "Trainingsphase 1")
@@ -161,7 +164,8 @@ public final class BackupValidation {
             require(size <= 1_000, "Historischer Trainingsplan ist zu groß.");
             snapshotSizes.put(sessionId, size);
         }
-        root.put("version", 5);
+        if (version < 6) migrateLegacyPlanKeys(root);
+        root.put("version", 6);
         checkInterrupted();
         return root;
     }
@@ -234,7 +238,7 @@ public final class BackupValidation {
                 break;
             case "plan_identities":
                 integer(row, "phase_id", 1, MAX_ID, null, table);
-                require(validPlanKey(string(row, "plan_key", 36, null, table)), "Ungültige Trainingsplan-ID.");
+                require(validPlanKey(string(row, "plan_key", 36, null, table), version), "Ungültige Trainingsplan-ID.");
                 require(!string(row, "name", 128, null, table).trim().isEmpty(), "Leerer Trainingsplanname.");
                 integer(row, "position", 0, MAX_TOTAL_ROWS, null, table);
                 break;
@@ -254,14 +258,52 @@ public final class BackupValidation {
         }
     }
 
-    private static boolean validPlanKey(String key) {
-        return "A".equals(key) || "B".equals(key) ||
-            key.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+    private static boolean validPlanKey(String key, int version) {
+        return version >= 6 ? PlanKeys.isLetter(key) :
+            ("A".equals(key) || "B".equals(key) || (version >= 4 && PlanKeys.isUuid(key)));
+    }
+
+    /** References were already validated against the original identities. */
+    private static void migrateLegacyPlanKeys(JSONObject root) throws JSONException {
+        Map<Long, List<JSONObject>> byPhase = new HashMap<>();
+        JSONArray identities = root.getJSONArray("plan_identities");
+        for (int i=0; i<identities.length(); i++) {
+            checkInterrupted();
+            JSONObject row=identities.getJSONObject(i);
+            byPhase.computeIfAbsent(row.getLong("phase_id"), ignored -> new ArrayList<>()).add(row);
+        }
+        Map<String,String> aliases = new HashMap<>();
+        for (Map.Entry<Long,List<JSONObject>> entry:byPhase.entrySet()) {
+            checkInterrupted();
+            List<JSONObject> rows=entry.getValue();
+            // Fields have already been validated and normalized to numeric values.
+            rows.sort(Comparator.comparingLong((JSONObject row)->row.optLong("position")).thenComparingLong(row->row.optLong("id")));
+            List<String> existing = new ArrayList<>();
+            for (JSONObject row:rows) existing.add(row.getString("plan_key"));
+            String next=PlanKeys.next(existing);
+            for (JSONObject row:rows) {
+                checkInterrupted();
+                String old=row.getString("plan_key");
+                if (!PlanKeys.isUuid(old)) continue;
+                aliases.put(entry.getKey()+":"+old,next);
+                row.put("plan_key",next);
+                next=PlanKeys.successor(next);
+            }
+        }
+        for (String table:new String[]{"plans","sessions"}) {
+            JSONArray rows=root.getJSONArray(table);
+            for (int i=0;i<rows.length();i++) {
+                checkInterrupted();
+                JSONObject row=rows.getJSONObject(i);
+                String replacement=aliases.get(row.getLong("phase_id")+":"+row.getString("plan"));
+                if (replacement!=null) row.put("plan",replacement);
+            }
+        }
     }
 
     private static void plan(JSONObject row, String table, int version) throws JSONException {
         String plan = string(row, "plan", version < 4 ? 1 : 36, null, table);
-        require(validPlanKey(plan), "Ungültiger Trainingsplan.");
+        require(validPlanKey(plan, version), "Ungültiger Trainingsplan.");
     }
 
     private static void timestamp(JSONObject row, String field, boolean nullable, String table) throws JSONException {
