@@ -745,22 +745,9 @@ class MainActivity : Activity() {
         if(entry.replacedById!=null) return
         val existing=current.map {it.exercise.id}.toSet()
         val options=store.exercises().filter {it.id !in existing}
-        if(options.isEmpty()) {
-            info("Keine andere Übung im Katalog verfügbar.")
-            return
-        }
-        val box=column().apply {setPadding(dp(16),dp(10),dp(16),dp(10))}
-        val intro=text("Ersatz für "+entry.exercise.name+
-            ". Die bisher bestätigten Sätze bleiben erhalten. Der Trainingsplan ändert sich nicht.",
-            13f,false,muted)
-        add(box,intro);gap(box,10)
-        val holder=column()
-        add(box,holder)
-        var opened:String?=null
-        val dialog=AlertDialog.Builder(this)
-            .setTitle("Übung ersetzen").setView(ScrollView(this).apply {addView(box)})
-            .setNegativeButton("Abbrechen",null).create()
-        fun choose(exercise:Exercise) {
+        exercisePicker("Übung ersetzen",options,
+            "Ersatz für "+entry.exercise.name+
+                ". Die bisher bestätigten Sätze bleiben erhalten. Der Trainingsplan ändert sich nicht.") { exercise, dialog ->
             val reason=edit("","Grund (optional, z. B. Schmerzen)")
             val container=column().apply {setPadding(dp(18),dp(8),dp(18),dp(8))}
             add(container,text("Neue Übung: "+exercise.name,15f,true));gap(container,12)
@@ -784,27 +771,69 @@ class MainActivity : Activity() {
                     render()
                 }.show()
         }
+    }
+
+    /** Same search, category cards and exercise rows as the regular catalog. */
+    private fun exercisePicker(title:String,options:List<Exercise>,intro:String?=null,
+                               onSelected:(Exercise,AlertDialog)->Unit) {
+        if(options.isEmpty()) {
+            info("Keine weitere Übung verfügbar.")
+            return
+        }
+        val layout=column().apply {setPadding(dp(12),dp(8),dp(12),dp(8))}
+        intro?.let {add(layout,text(it,13f,false,muted));gap(layout,8)}
+        val search=edit("","Übung, Kategorie oder Gerät suchen").apply {tag="exercise_picker_search"}
+        add(layout,search);gap(layout,8)
+        val content=column()
+        val scroll=ScrollView(this).apply {addView(content)}
+        layout.addView(scroll,LinearLayout.LayoutParams(-1,minOf(dp(390),resources.displayMetrics.heightPixels/2)))
+        val expanded=mutableSetOf<String>()
+        val dialog=AlertDialog.Builder(this).setTitle(title).setView(layout)
+            .setNegativeButton("Abbrechen",null).create()
         fun populate() {
-            holder.removeAllViews()
-            for(category in (Store.CATEGORIES+options.map {it.category}).distinct()) {
-                val candidates=options.filter {it.category==category}
-                if(candidates.isEmpty())continue
-                val openedNow=opened==category
-                add(holder,button(category+(if(openedNow)"  ▴" else "  ▾"),false){
-                    opened=if(openedNow)null else category
-                    populate()
-                })
-                if(openedNow) {
-                    for(ex in candidates) {
-                        gap(holder,3)
-                        add(holder,button(ex.name,false){choose(ex)})
-                    }
-                }
-                gap(holder,7)
+            populateCatalogEntries(content,options,search.text.toString(),expanded,"Auswählen") {ex->
+                onSelected(ex,dialog)
             }
         }
+        watch(search){populate()}
         populate()
+        layout.isFocusableInTouchMode=true
+        layout.requestFocus()
         dialog.show()
+        dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+    }
+
+    private fun populateCatalogEntries(content:LinearLayout,exercises:List<Exercise>,query:String,
+                                       expanded:MutableSet<String>,action:String,onAction:(Exercise)->Unit) {
+        content.removeAllViews()
+        val q=query.trim()
+        val all=exercises.filter {ex->
+            q.isBlank() || listOf(ex.name,ex.category,ex.equipment).any {it.contains(q,true)}
+        }
+        if(all.isEmpty()) {
+            add(content,text("Keine passenden Übungen.",13f,false,muted))
+            return
+        }
+        for(category in (Store.CATEGORIES+all.map {it.category}).distinct()) {
+            val options=all.filter {it.category==category}
+            if(options.isEmpty())continue
+            val c=card(content)
+            val open=category in expanded || q.isNotBlank()
+            val heading=button(category+" ("+options.size+") "+if(open)"▴" else "▾",false){
+                if(!expanded.add(category))expanded.remove(category)
+                populateCatalogEntries(content,exercises,query,expanded,action,onAction)
+            }.apply {tag="exercise_catalog_category_"+category}
+            add(c,heading)
+            if(open)for(ex in options) {
+                val line=row()
+                val details=column()
+                add(details,text(ex.name+(if(ex.archived)" · archiviert" else ""),14f,true))
+                add(details,text(ex.equipment.ifBlank {"Ohne Geräte"},11f,false,muted))
+                line.addView(details,LinearLayout.LayoutParams(0,-2,1f))
+                add(line,button(action,false){onAction(ex)}.apply {tag="exercise_catalog_action_"+ex.id},96)
+                add(c,line);gap(c,4)
+            }
+        }
     }
 
     private fun updateWorkoutProgress() {
@@ -1101,10 +1130,11 @@ class MainActivity : Activity() {
                             2 -> if(index<pending.lastIndex){java.util.Collections.swap(pending,index,index+1);populate()}
                             3 -> {
                                 val options=store.exercises().filter {candidate->pending.none {it.first==candidate.id}}
-                                val labels=options.map {it.name+" · "+it.category}
-                                if(options.isEmpty())info("Keine weitere Übung verfügbar.")
-                                else AlertDialog.Builder(this).setTitle("Ersatzübung auswählen")
-                                    .setItems(labels.toTypedArray()){_,j->pending[index]=options[j].id to pair.second;populate()}.show()
+                                exercisePicker("Ersatzübung auswählen",options,"Ersatz für "+ex.name) {replacement,picker->
+                                    pending[index]=replacement.id to pair.second
+                                    picker.dismiss()
+                                    populate()
+                                }
                             }
                             4 -> {pending.removeAt(index);populate()}
                         }
@@ -1176,30 +1206,8 @@ class MainActivity : Activity() {
         gap(page,8)
         val content=column();add(page,content)
         fun populate() {
-            content.removeAllViews()
-            val q=search.text.toString().trim()
-            val all=store.exercises(showArchivedExercises).filter {ex->
-                q.isBlank() || listOf(ex.name,ex.category,ex.equipment).any {it.contains(q,true)}
-            }
-            for(category in (Store.CATEGORIES+all.map {it.category}).distinct()) {
-                val options=all.filter {it.category==category}
-                if(options.isEmpty())continue
-                val c=card(content)
-                val open=category in expandedCategories || q.isNotBlank()
-                add(c,button(category+" ("+options.size+") "+if(open)"▴" else "▾",false){
-                    if(!expandedCategories.add(category))expandedCategories.remove(category)
-                    populate()
-                })
-                if(open)for(ex in options) {
-                    val line=row()
-                    val details=column()
-                    add(details,text(ex.name+(if(ex.archived)" · archiviert" else ""),14f,true))
-                    add(details,text(ex.equipment.ifBlank {"Ohne Geräte"},11f,false,muted))
-                    line.addView(details,LinearLayout.LayoutParams(0,-2,1f))
-                    add(line,button("Bearbeiten",false){exerciseDialog(ex)},96)
-                    add(c,line);gap(c,4)
-                }
-            }
+            populateCatalogEntries(content,store.exercises(showArchivedExercises),search.text.toString(),
+                expandedCategories,"Bearbeiten"){exerciseDialog(it)}
         }
         watch(search){catalogQuery=it;populate()}
         populate()
