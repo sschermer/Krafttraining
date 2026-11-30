@@ -66,9 +66,19 @@ Voraussetzungen: Android SDK (API 35, Build Tools 35.0.0) und JDK 17. Der eingec
 ./gradlew --dependency-verification strict :app:testDebugUnitTest :app:lintRelease :app:assembleDebug
 ```
 
-GitHub Actions prüft Pull Requests und jeden Push auf `main` mit Unit- und Robolectric-Tests, Android Lint und APK-Builds. Die Gradle-Verifikation prüft die eingecheckten SHA-256-Werte der Abhängigkeiten; Lockdateien fixieren ihre aufgelösten Versionen. Auch der Wrapper und seine Gradle-Distribution besitzen feste Prüfsummen. Abhängigkeitsänderungen müssen zusammen mit ihren Lockdateien und geprüften Verifikationswerten überprüft werden.
+GitHub Actions prüft Pull Requests mit Unit- und Robolectric-Tests und Android Lint. Erst auf `main` werden der abschließende Test, Lint und der Debug- und Release-APK-Build gemeinsam ausgeführt. Die Gradle-Verifikation prüft die eingecheckten SHA-256-Werte der Abhängigkeiten; Lockdateien fixieren ihre aufgelösten Versionen. Auch der Wrapper und seine Gradle-Distribution besitzen feste Prüfsummen. Abhängigkeitsänderungen müssen zusammen mit ihren Lockdateien und geprüften Verifikationswerten überprüft werden.
 
-Debug-APKs und Testberichte liegen unter **Actions → Android APK → letzter Lauf → Artifacts**. Auf `main` wird außerdem die geprüfte Release-APK mit dem dauerhaften Schlüssel signiert und als Pre-Release veröffentlicht. Eine Debug-APK verwendet einen anderen Schlüssel und ist kein Update für die signierte App.
+### Automatische Updates für die weitere App-Entwicklung
+
+- Reguläre, vom Repository-Besitzer beauftragte Änderungen werden als eigener Branch `auto-release/<beschreibung>` auf dem aktuellen `main` und als nicht als Entwurf markierter Pull Request angelegt.
+- Der Prüfworkflow führt Unit- und Robolectric-Tests sowie Android Lint aus; vor der Übernahme wird keine Release-APK gebaut.
+- Nach erfolgreicher Prüfung übernimmt der Workflow **Automatic release approval** ausschließlich solche PRs des Repository-Besitzers aus demselben Repository, deren geprüfter Head unverändert ist und deren Basis aktuell und konfliktfrei ist. Er startet anschließend den Release-Workflow für den exakten übernommenen Commit. Keine Freigabe fremder Forks oder beliebiger Branches; keine zusätzlichen persönlichen Zugriffstoken nötig.
+- Der Release-Workflow prüft den endgültigen Quellstand erneut, baut die APK einmal, signiert sie auf einem getrennten Runner und veröffentlicht das Update erst nach den bestehenden Integritäts-, Berechtigungs- und Signaturprüfungen. Signierdaten gelangen weiterhin weder in die Tests noch in den Build.
+- Bei fehlgeschlagenen Prüfungen, veralteter Basis oder Konflikten wird nicht automatisch übernommen. Änderungen an Workflows, Signierskripten, Build-System und Manifest bleiben bewusst manuell zu prüfen. Nach einem Fehler zeigt der Actions-Verlauf den blockierten Schritt; falls erst der Start des Release-Workflows nach der Übernahme scheitert, kann **Android APK → Run workflow → main** manuell gestartet werden.
+
+Die automatische Übernahme führt keinen Code aus dem Pull Request aus und verwendet weder dessen Artefakte noch Caches. Externe PRs und sicherheitskritische Änderungen nutzen weiterhin die manuelle Freigabe.
+
+Testberichte und (bei Builds auf `main`) Debug-APKs liegen unter **Actions → Android APK → entsprechender Lauf → Artifacts**. Auf `main` wird außerdem die geprüfte Release-APK mit dem dauerhaften Schlüssel signiert und als Pre-Release veröffentlicht. Eine Debug-APK verwendet einen anderen Schlüssel und ist kein Update für die signierte App.
 
 ## Daten und Einschränkungen
 

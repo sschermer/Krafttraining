@@ -5,6 +5,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      expected_main_sha:
+        description: Exact merged commit for automatic releases (optional for manual builds)
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -22,6 +27,14 @@ jobs:
       apk_sha256: ${{ steps.prepare.outputs.apk_sha256 }}
       version_name: ${{ steps.prepare.outputs.version_name }}
     steps:
+      - name: Check requested release commit
+        if: github.event_name == 'workflow_dispatch' && inputs.expected_main_sha != ''
+        env:
+          EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_SHA" = "$EXPECTED_MAIN_SHA"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -37,23 +50,33 @@ jobs:
       - name: Install fixed Android build tools
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
-      - name: Test, lint and build with strict dependency verification
+      - name: Test and lint with strict dependency verification
         env:
           BUILD_VERSION_CODE: ${{ github.run_number }}
-        run: ./gradlew --no-daemon --dependency-verification strict :app:testDebugUnitTest :app:lintRelease :app:assembleDebug :app:assembleRelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          tasks=(:app:testDebugUnitTest :app:lintRelease)
+          if [[ "$GITHUB_EVENT_NAME" != pull_request && "$GITHUB_REF" == refs/heads/main ]]; then
+            tasks+=(:app:assembleDebug :app:assembleRelease)
+          fi
+          ./gradlew --no-daemon --dependency-verification strict "${tasks[@]}"
       - name: Prepare unsigned release input
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         id: prepare
         env:
           BUILD_VERSION_CODE: ${{ github.run_number }}
         run: python3 scripts/prepare_release.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: unsigned
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:
           name: Trainingsapp-unsigned-release-input
           path: build/release-input/
           if-no-files-found: error
           retention-days: 3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:
           name: Trainingsapp-debug-apk
           path: app/build/outputs/apk/debug/*.apk
@@ -251,7 +274,7 @@ jobs:
           TAG="v${VERSION_NAME}-build${GITHUB_RUN_NUMBER}"
           NAME="Trainingsapp-${TAG}-signed.apk"
           cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
-          Sicherheitsupdate: abgesicherte Exporte und Datensicherungsimporte, strengere Updateprüfung und gehärteter Buildprozess.
+          Automatisch getesteter und signierter Trainingsapp-Build.
           App-ID und dauerhafter Signierschlüssel bleiben erhalten; die APK ist als normales Update installierbar.
           SHA-256-Datei und release.json dokumentieren Prüfsumme und Quellstand.
           NOTES
