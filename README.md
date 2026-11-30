@@ -2,7 +2,13 @@
 
 Native Android-App (Kotlin) zur lokalen Erfassung von Krafttraining.
 
-Aktueller Stand: **1.2.0 – Plan-IDs und erweiterte Trainingsauswertung (Vorabversion)**.
+Aktueller Stand: **1.2.1 – Einheitliche Übungsauswahl (Vorabversion)**.
+
+## Version 1.2.1
+
+- Ersatzübungen im Planeditor und im laufenden Training werden über dieselbe suchbare Kategorienansicht wie im Übungskatalog ausgewählt. Suche nach Name, Kategorie oder Gerät; mehrere Kategorien können geöffnet werden.
+- Bereits ausgewählte und archivierte Übungen bleiben bei der Ersatzauswahl ausgeschlossen. Im Planeditor bleiben Position und Sollsatzanzahl erhalten; im laufenden Training bleiben bestätigte Sätze und der gespeicherte Plan unverändert.
+- Keine Änderung am Datenbank- oder Exportformat.
 
 ## Version 1.2.0
 
