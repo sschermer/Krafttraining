@@ -1,0 +1,132 @@
+name: Automatic release approval
+on:
+  workflow_run:
+    workflows: [Android APK]
+    types: [completed]
+
+permissions: {}
+concurrency:
+  group: automatic-release-main
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    name: Merge a tested owner release and start publication
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id &&
+      startsWith(github.event.workflow_run.head_branch, 'auto-release/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      # Trusted workflow from main; never check out or run PR code, download
+      # PR artifacts, restore caches, or expose signing secrets in this job.
+      - name: Validate tested revision and merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, subprocess
+
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+
+          def api(path, method="GET", data=None):
+              command = ["gh", "api", "--method", method, path]
+              if data is not None:
+                  command += ["--input", "-"]
+              result = subprocess.run(
+                  command, input=None if data is None else json.dumps(data),
+                  text=True, capture_output=True, check=True
+              )
+              return json.loads(result.stdout) if result.stdout.strip() else None
+
+          with open(os.environ["GITHUB_EVENT_PATH"]) as source:
+              event = json.load(source)
+          repo = event["repository"]
+          run = event["workflow_run"]
+          owner = repo["owner"]["login"]
+          branch = run["head_branch"]
+          sha = run["head_sha"]
+          root = "repos/" + repo["full_name"]
+          require(repo["full_name"] == os.environ["GITHUB_REPOSITORY"], "Wrong repository")
+          require(repo["default_branch"] == "main", "Unexpected default branch")
+          require(run["event"] == "pull_request" and run["conclusion"] == "success",
+                  "Only successful pull request tests qualify")
+          require(run["head_repository"]["id"] == repo["id"], "Forks cannot be auto-merged")
+          require(re.fullmatch(r"auto-release/[A-Za-z0-9._/-]+", branch), "Unexpected release branch")
+          require(re.fullmatch(r"[a-f0-9]{40}", sha), "Invalid tested revision")
+          workflow = api(root + "/actions/workflows/android.yml")
+          require(run["workflow_id"] == workflow["id"], "Unexpected source workflow")
+
+          # Do not rely on workflow_run.pull_requests, which can be empty.
+          from urllib.parse import urlencode
+          query = urlencode({"state": "open", "base": "main", "head": owner + ":" + branch})
+          pulls = api(root + "/pulls?" + query)
+          if not pulls:
+              print("No matching open pull request; nothing to merge.")
+              raise SystemExit(0)
+          require(len(pulls) == 1, "Ambiguous pull request")
+          pr = api(root + "/pulls/" + str(pulls[0]["number"]))
+          require(pr["state"] == "open" and not pr["draft"], "Pull request is not ready")
+          require(pr["user"]["id"] == repo["owner"]["id"], "Only the repository owner's PRs qualify")
+          require(pr["head"]["repo"]["id"] == repo["id"] and pr["head"]["ref"] == branch
+                  and pr["head"]["sha"] == sha, "PR head changed since testing")
+          require(pr["base"]["repo"]["id"] == repo["id"] and pr["base"]["ref"] == "main",
+                  "Unexpected merge target")
+          require(pr["mergeable"] is True and pr["mergeable_state"] == "clean",
+                  "PR must be clean and mergeable")
+
+          # Revalidate the actual successful test job of this exact run attempt.
+          jobs = api(root + "/actions/runs/" + str(run["id"]) + "/attempts/" +
+                     str(run["run_attempt"]) + "/jobs?per_page=100")["jobs"]
+          builds = [j for j in jobs if j["name"] == "Test and build unsigned APK"]
+          require(len(builds) == 1 and builds[0]["conclusion"] == "success",
+                  "Required test job did not pass")
+          require(any(s["name"] == "Test and lint with strict dependency verification"
+                      and s["conclusion"] == "success" for s in builds[0]["steps"]),
+                  "Required tests and lint did not pass")
+
+          # Require a current base. Never automatically merge security-sensitive
+          # workflow, signing, or build-system edits. Check both ends of renames.
+          base = api(root + "/git/ref/heads/main")["object"]["sha"]
+          require(pr["base"]["sha"] == base, "Main changed; refresh the branch and retest")
+          comparison = api(root + "/compare/" + base + "..." + sha)
+          require(comparison["status"] == "ahead" and comparison["merge_base_commit"]["sha"] == base,
+                  "Release branch must include current main")
+          files = comparison.get("files", [])
+          require(0 < pr["changed_files"] < 300 and len(files) == pr["changed_files"],
+                  "Cannot verify the complete changed-file list")
+          protected = { "gradlew", "gradlew.bat", "build.gradle.kts", "settings.gradle.kts",
+                        "app/build.gradle.kts", "buildscript-gradle.lockfile", "app/gradle.lockfile",
+                        "app/src/main/AndroidManifest.xml" }
+          def sensitive(path):
+              return (path in protected or path.startswith((".github/", "scripts/", "gradle/"))
+                      or path.endswith((".gradle", ".gradle.kts", ".lockfile")))
+          require(not any(sensitive(p) for f in files
+                          for p in (f["filename"], f.get("previous_filename", ""))),
+                  "Security/build changes require manual review")
+
+          # GitHub's merge API atomically checks the tested head SHA.
+          # The trusted release workflow will also test the final main commit.
+          merged = api(root + "/pulls/" + str(pr["number"]) + "/merge", "PUT",
+                       {"sha": sha, "merge_method": "merge"})
+          require(merged.get("merged") is True, "Merge failed")
+          final_sha = merged["sha"]
+          require(re.fullmatch(r"[a-f0-9]{40}", final_sha), "Invalid merged revision")
+          main_sha = api(root + "/git/ref/heads/main")["object"]["sha"]
+          require(main_sha == final_sha, "Main moved after merge; do not dispatch a stale release")
+          # The repository token's push does not trigger a workflow. Explicitly
+          # dispatch the existing release workflow for the verified merged SHA.
+          api(root + "/actions/workflows/android.yml/dispatches", "POST",
+              {"ref": "main", "inputs": {"expected_main_sha": final_sha}})
+          print(f"PR #{pr['number']} merged; release workflow dispatched for {final_sha}.")
+          PY
