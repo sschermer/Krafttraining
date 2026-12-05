@@ -1,0 +1,53 @@
+name: Actions storage policy
+on:
+  push:
+    paths:
+      - '.github/workflows/**'
+  pull_request:
+    paths:
+      - '.github/workflows/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-storage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check artifact retention and documented exceptions
+        shell: bash
+        run: |
+          ruby -ryaml <<'RUBY'
+          approved = {
+              ['android.yml', 'build', 'Trainingsapp-unsigned-release-input'] => 'Unsigned input for isolated signing job',
+              ['android.yml', 'build', 'Trainingsapp-test-reports'] => 'Failure diagnostics only',
+              ['android.yml', 'sign', 'Trainingsapp-signed-release-apk'] => 'Signed input for isolated publishing job',
+          }
+          errors = []
+          Dir.glob('.github/workflows/*.{yml,yaml}').sort.each do |path|
+            workflow = YAML.safe_load(File.read(path), aliases: true)
+            (workflow.fetch('jobs', {}) || {}).each do |job_id, job|
+              (job['steps'] || []).each do |step|
+                next unless step.fetch('uses', '').to_s.match?(%r{\Aactions/upload-artifact@}i)
+                inputs = step['with'] || {}
+                key = [File.basename(path), job_id, inputs['name']]
+                unless approved.key?(key)
+                  errors << "#{path}: #{job_id}: unapproved artifact #{inputs['name'].inspect}; prefer Releases or document a necessary exception."
+                end
+                unless inputs['retention-days'].to_s == '1'
+                  errors << "#{path}: #{job_id}: artifact #{inputs['name'].inspect} requires retention-days: 1."
+                end
+              end
+            end
+          end
+          if errors.any?
+            warn errors.join("\n")
+            exit 1
+          end
+          puts 'Actions artifact storage policy passed.'
+          RUBY
