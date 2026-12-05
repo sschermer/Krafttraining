@@ -52,13 +52,13 @@ jobs:
           name: Trainingsapp-unsigned-release-input
           path: build/release-input/
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Trainingsapp-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -68,7 +68,7 @@ jobs:
             app/build/test-results/
             app/build/reports/lint-results-release.*
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 1
 
   sign:
     name: Sign validated APK on a fresh runner
@@ -197,7 +197,7 @@ jobs:
           name: Trainingsapp-signed-release-apk
           path: ${{ runner.temp }}/signed/
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 1
 
   publish:
     name: Publish verified signed prerelease
