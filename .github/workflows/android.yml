@@ -246,7 +246,7 @@ jobs:
           TAG="v${VERSION_NAME}-build${GITHUB_RUN_NUMBER}"
           NAME="Trainingsapp-${TAG}-signed.apk"
           cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
-          Sicherheitsupdate: abgesicherte Exporte und Datensicherungsimporte, strengere Updateprüfung und gehärteter Buildprozess.
+          Flexibler Leistungsindex: Referenz je Übung statt je erstem Training; neue und ausgetauschte Übungen werden eigenständig berücksichtigt.
           App-ID und dauerhafter Signierschlüssel bleiben erhalten; die APK ist als normales Update installierbar.
           SHA-256-Datei und release.json dokumentieren Prüfsumme und Quellstand.
           NOTES

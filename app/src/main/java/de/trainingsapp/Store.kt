@@ -461,25 +461,12 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 7
             PlannedExercise(it.getLong(0),it.getInt(1),it.getString(2),it.getInt(3)!=0)
         }
 
-    data class SessionPerformance(val result:PerformanceIndex.Result,val estimated:Boolean,val referenceId:Long?)
+    data class SessionPerformance(val result:PerformanceIndex.Result,val estimated:Boolean,
+                                  val referenceId:Long?,val references:Map<Long,Long>)
 
     fun performanceHistory(plan:String,phaseId:Long):Map<Long,SessionPerformance> {
-        val workouts=sessions(plan,phaseId)
-        if(workouts.isEmpty()) return emptyMap()
-        data class Snapshot(val session:TrainingSession,val rows:List<TrainingSet>,
-                            val planned:List<PlannedExercise>,val estimated:Boolean,val swapped:Set<Long>)
-        val snapshots=workouts.map { workout ->
-            val rows=sets(workout.id)
-            val actual=sessionPlan(workout.id)
-            val planned=actual.ifEmpty {
-                rows.map {it.exerciseId}.distinct().mapNotNull { id ->
-                    exercise(id)?.let { PlannedExercise(id,2,it.kind,it.perSide) }
-                }
-            }
-            val swaps=exerciseSwaps(workout.id).flatMap { listOf(it.originalExerciseId,it.replacementExerciseId) }.toSet()
-            Snapshot(workout,rows,planned,actual.isEmpty(),swaps)
-        }
-        val baseline=snapshots.first()
+        val history=PerformanceIndex.History()
+        data class Slot(val planned:PlannedExercise,val offset:Int=0,val estimated:Boolean=false)
         fun mode(p:PlannedExercise, rows:List<TrainingSet>):PerformanceIndex.Kind? {
             if(p.kind=="time") return PerformanceIndex.Kind.TIME
             if(rows.isEmpty())return null
@@ -488,28 +475,54 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 7
             if(rows.all {(it.actualWeight ?: 0.0)==0.0}) return PerformanceIndex.Kind.REPS
             return null
         }
-        fun value(p:PlannedExercise,rows:List<TrainingSet>,kind:PerformanceIndex.Kind) =
-            PerformanceIndex.ExerciseValue(p.id,kind,p.target,rows.map {
-                PerformanceIndex.SetValue(it.number,it.actualWeight,it.reps,it.seconds)
-            })
-        return snapshots.associate { now ->
-            val baseValues=mutableListOf<PerformanceIndex.ExerciseValue>()
-            val currentValues=mutableListOf<PerformanceIndex.ExerciseValue>()
-            for(base in baseline.planned) {
-                if(base.id in baseline.swapped || base.id in now.swapped)continue
-                val current=now.planned.firstOrNull {it.id==base.id} ?: continue
-                if(current.kind!=base.kind || current.target!=base.target)continue
-                val beforeRows=baseline.rows.filter {it.exerciseId==base.id}
-                val afterRows=now.rows.filter {it.exerciseId==base.id}
-                val beforeKind=mode(base,beforeRows) ?: continue
-                val afterKind=if(afterRows.isEmpty())beforeKind else mode(current,afterRows) ?: continue
-                if(beforeKind!=afterKind)continue
-                baseValues.add(value(base,beforeRows,beforeKind))
-                currentValues.add(value(current,afterRows,afterKind))
+        // sessions() already sorts by actual training timestamp and then ID.
+        return sessions(plan,phaseId).associate { workout ->
+            val rows=sets(workout.id)
+            val byId=rows.groupBy {it.exerciseId}
+            val actual=sessionPlan(workout.id)
+            val slots=actual.associate {it.id to Slot(it)}.toMutableMap()
+            val replaced=mutableSetOf<Long>()
+            val replacements=mutableSetOf<Long>()
+
+            // A swap does not change the stored plan. Transfer the remaining
+            // regular sets to the replacement, but compare only its own
+            // measurements. Never combine scores of two different exercises.
+            for(swap in exerciseSwaps(workout.id)) {
+                replaced.add(swap.originalExerciseId)
+                replacements.add(swap.replacementExerciseId)
+                val original=slots[swap.originalExerciseId]
+                val replacement=exercise(swap.replacementExerciseId) ?: continue
+                val originalOffset=original?.offset ?: 0
+                val offset=maxOf(originalOffset,
+                    byId[swap.originalExerciseId]?.maxOfOrNull {it.number} ?: originalOffset)
+                val target=((original?.planned?.target ?: 2)-(offset-originalOffset)).coerceAtLeast(1)
+                val replacementRows=byId[replacement.id].orEmpty()
+                val kind=if(replacementRows.isNotEmpty() && replacementRows.all {it.seconds!=null && it.reps==null})
+                    "time" else replacement.kind
+                slots[replacement.id]=Slot(PlannedExercise(replacement.id,target,kind,replacement.perSide),
+                    offset,original==null || original.estimated)
             }
-            val r=PerformanceIndex.compare(baseValues,currentValues).copy(
-                completedSets=now.rows.size,referenceExercises=baseline.planned.size)
-            now.session.id to SessionPerformance(r,baseline.estimated || now.estimated,baseline.session.id)
+            // Legacy sessions and additional performed exercises may lack a
+            // historical plan entry. Keep the existing explicit two-set estimate.
+            for((id,performed) in byId) {
+                if(id in slots)continue
+                val ex=exercise(id) ?: continue
+                val kind=if(performed.all {it.seconds!=null && it.reps==null}) "time" else ex.kind
+                slots[id]=Slot(PlannedExercise(id,2,kind,ex.perSide),estimated=true)
+            }
+            val candidates=slots.values.mapNotNull { slot ->
+                val p=slot.planned
+                if(p.id in replaced)return@mapNotNull null
+                val performed=byId[p.id].orEmpty()
+                if(p.id in replacements && performed.isEmpty())return@mapNotNull null
+                PerformanceIndex.Candidate(p.id,mode(p,performed),p.target,performed.map {
+                    PerformanceIndex.SetValue(it.number-slot.offset,it.actualWeight,it.reps,it.seconds)
+                },slot.estimated)
+            }
+            val calculated=history.add(workout.id,candidates,rows.size)
+            val sharedReference=calculated.references.values.distinct().singleOrNull()
+            workout.id to SessionPerformance(calculated.result,calculated.estimated || actual.isEmpty(),
+                sharedReference,calculated.references)
         }
     }
 

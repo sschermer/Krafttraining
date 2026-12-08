@@ -51,4 +51,46 @@ class PerformanceIndexTest {
         assertEquals(106.6666666667, PerformanceIndex.compare(listOf(weighted(7.0,15)),
             listOf(weighted(8.0,12))).index!!, 0.00001)
     }
+
+    private fun candidate(id: Long, vararg times: Int, target: Int = 2,
+                          estimated: Boolean = false) =
+        PerformanceIndex.Candidate(id, PerformanceIndex.Kind.TIME, target,
+            times.mapIndexed { i, t -> PerformanceIndex.SetValue(i + 1, seconds = t) }, estimated)
+
+    @Test fun historyKeepsReferencesAcrossAdditionRemovalAndReturn() {
+        val history = PerformanceIndex.History()
+        assertEquals(100.0, history.add(1, listOf(candidate(1,40,40)),2).result.index!!,0.00001)
+        val added = history.add(2,listOf(candidate(1,60,60),candidate(2,20,20)),4)
+        assertEquals(125.0,added.result.index!!,0.00001)
+        assertEquals(mapOf(1L to 1L,2L to 2L),added.references)
+        val removed = history.add(3,listOf(candidate(2,40,40)),2)
+        assertEquals(200.0,removed.result.index!!,0.00001)
+        val returned = history.add(4,listOf(candidate(1,80,80),candidate(2,40,40)),4)
+        assertEquals(200.0,returned.result.index!!,0.00001)
+        assertEquals(2,returned.result.comparableExercises)
+    }
+
+    @Test fun historyCanReplaceAllExercisesAndRebaseChangedSetCount() {
+        val history = PerformanceIndex.History()
+        history.add(1,listOf(candidate(1,40,40)),2)
+        val replaced = history.add(2,listOf(candidate(2,30,30)),2)
+        assertEquals(100.0,replaced.result.index!!,0.00001)
+        assertEquals(mapOf(2L to 2L),replaced.references)
+        val changed = history.add(3,listOf(candidate(2,60,target=1)),1)
+        assertEquals(100.0,changed.result.index!!,0.00001)
+        assertEquals(mapOf(2L to 3L),changed.references)
+        assertEquals(200.0,history.add(4,listOf(candidate(2,60,60)),2).result.index!!,0.00001)
+    }
+
+    @Test fun historyRejectsInvalidReferenceAndMarksEstimatedReferences() {
+        val history = PerformanceIndex.History()
+        val invalid = PerformanceIndex.Candidate(1,null,2,listOf(PerformanceIndex.SetValue(1,reps=10)))
+        assertNull(history.add(1,listOf(invalid),1).result.index)
+        assertNull(history.add(2,listOf(candidate(1)),0).result.index)
+        val first = history.add(3,listOf(candidate(1,40,40,estimated=true)),2)
+        assertEquals(mapOf(1L to 3L),first.references)
+        assertTrue(history.add(4,listOf(candidate(1,50,50)),2).estimated)
+        assertEquals(0.0,history.add(5,listOf(candidate(1)),0).result.index!!,0.00001)
+        assertNull(history.add(6,listOf(invalid),1).result.index)
+    }
 }

@@ -102,12 +102,13 @@ object DataExport {
         when(kind) {"time"->"Haltedauer";"reps"->"Wiederholungen";else->JSONObject.NULL}
 
     private const val INDEX_DEFINITION =
-        "Vergleich mit erster chronologischer Einheit derselben Phase und desselben Plans (Referenz = 100). "+
+        "Vergleich je Übung mit ihrer ersten gültigen Leistung innerhalb derselben Phase und desselben Plans (Referenz = 100). "+
         "Je Übung Summe der Satzwerte: gewichtete Wiederholungsübungen = tatsächliches Gewicht × (1 + Wdh./30), "+
         "ungewichtete Wiederholungsübungen = Wdh., Halteübungen = Sekunden. Reguläre Sätze voll, Zusatzsätze zu 1/3. "+
-        "Index = Mittel der vergleichbaren Übungsverhältnisse × 100. Übungswechsel, veränderte Übungsarten/Sollsatzanzahlen "+
-        "und nicht normalisierbare Gewichte werden ausgeschlossen. Fehlende historische Planstände werden intern geschätzt "+
-        "und entsprechend gekennzeichnet. Kein direktes Maß für Kraft oder Muskelaufbau; RIR geht nicht ein."
+        "Index = Mittel der auswertbaren Übungsverhältnisse × 100. Neue Übungen, Messarten und Sollsatzanzahlen haben eigene Referenzen; "+
+        "entfernte bzw. ausgetauschte ursprüngliche Übungen werden nicht berücksichtigt. Ausgeführte Ersatzübungen zählen separat. "+
+        "Nicht normalisierbare Gewichte bleiben ausgeschlossen; fehlende historische Sollwerte werden als zwei Sätze geschätzt. "+
+        "Ein Wechsel der Übungsauswahl kann den Index verändern. Kein direktes Maß für Kraft oder Muskelaufbau; RIR geht nicht ein."
 
     private fun historicalPlanJson(store:Store,rows:List<Store.PlannedExercise>):Any =
         if(rows.isEmpty())JSONObject.NULL else JSONArray().also { arr ->
@@ -121,6 +122,10 @@ object DataExport {
         performance?.let {p->JSONObject()
             .put("wert",p.result.index ?: JSONObject.NULL)
             .put("referenzTrainingId",p.referenceId ?: JSONObject.NULL)
+            .put("uebungsReferenzen",JSONArray().also { arr ->
+                for((id,reference) in p.references) arr.put(JSONObject()
+                    .put("uebungId",id).put("referenzTrainingId",reference))
+            })
             .put("vergleichbareUebungen",p.result.comparableExercises)
             .put("referenzUebungen",p.result.referenceExercises)
             .put("absolvierteSaetze",p.result.completedSets)
@@ -212,8 +217,10 @@ object DataExport {
             .append(" | Zielsaetze: ").append(row.target).append(" | Typ damals: ").append(typeLabel(row.kind))
             .append(" | Standardvorschlag Gewicht pro Seite damals: ").append(row.perSide).append("\n")
         out.append("LEISTUNGSINDEX: ").append(performance?.result?.index?.let {formatNumber(it)} ?: "Nicht bestimmbar")
-        if(performance!=null)out.append(" | referenzTrainingId: ").append(performance.referenceId ?: "unbekannt")
-            .append(" | Vergleichbare Uebungen: ").append(performance.result.comparableExercises).append("/")
+        if(performance!=null)out.append(" | referenzTrainingId: ").append(performance.referenceId ?: "kein gemeinsames Referenztraining")
+            .append(" | Uebungsreferenzen (uebungId:trainingId): ")
+            .append(performance.references.entries.joinToString(", ") { "${it.key}:${it.value}" })
+            .append(" | Auswertbare Uebungen: ").append(performance.result.comparableExercises).append("/")
             .append(performance.result.referenceExercises).append(" | Absolvierte Saetze: ").append(performance.result.completedSets)
             .append(" | Geschaetzt: ").append(performance.estimated)
         out.append("\n")

@@ -1469,7 +1469,7 @@ class MainActivity : Activity() {
                 AlertDialog.Builder(this).setTitle("Leistungsindex")
                     .setMessage(if(perf==null)"Kein Vergleich verfügbar." else
                         label+" · "+perf.result.comparableExercises+"/"+perf.result.referenceExercises+
-                        " vergleichbare Übungen.\nReferenz: erste Einheit dieses Plans in der Phase.\n≈ = ältere Einheit, zwei reguläre Sätze angenommen.")
+                        " auswertbare Übungen.\nReferenz je Übung: erste gültige Leistung in diesem Plan und dieser Phase (= 100). Neue Messart oder Sollsatzanzahl erhält eine eigene Referenz. Bei anderer Übungsauswahl ändert sich die Zusammensetzung des Index.\n≈ = teilweise geschätzte historische Sollwerte.")
                     .setPositiveButton("Schließen",null).show()
             }
             scoreRow.addView(scoreCell)
@@ -1643,7 +1643,7 @@ class MainActivity : Activity() {
         add(summary,text("Leistungsindex",17f,true))
         val latest=sessions.lastOrNull()?.let {scores[it.id]}
         if(latest!=null)add(summary,text(indexLabel(latest),23f,true,accent))
-        add(summary,text("Referenz = 100 · Klammern: Sätze · ≈ geschätzte Altwerte",12f,false,muted))
+        add(summary,text("Je Übung erste gültige Leistung = 100 · Klammern: Sätze · ≈ geschätzte Sollwerte",12f,false,muted))
         if(points.isNotEmpty())add(summary,TrendChartView(points,"Index"),-1,210)
         for(session in sessions.takeLast(6).asReversed()) {
             val p=scores[session.id] ?: continue

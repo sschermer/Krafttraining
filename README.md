@@ -2,7 +2,14 @@
 
 Native Android-App (Kotlin) zur lokalen Erfassung von Krafttraining.
 
-Aktueller Stand: **1.2.1 – Einheitliche Übungsauswahl (Vorabversion)**.
+Aktueller Stand: **1.2.2 – Flexibler Leistungsindex (Vorabversion)**.
+
+## Version 1.2.2
+
+- Der Leistungsindex verwendet pro Trainingsplan und Phase die erste gültige Leistung jeder Übung als Referenz. Hinzugefügte Übungen und ausgeführte Ersatzübungen beginnen bei 100; entfernte Übungen fallen aus dem Mittelwert. Wieder hinzugefügte Übungen behalten ihre bisherige Referenz, sofern Messart und Sollsatzanzahl übereinstimmen.
+- Veränderte Messarten oder Sollsatzanzahlen erhalten getrennte Referenzen. Ersatzübungen nach bereits absolvierten Sätzen werden anhand der verbleibenden Sollsätze ausgewertet, nicht mit den Sätzen der ursprünglichen Übung vermischt.
+- Historische Werte werden neu berechnet. Geänderte Übungsauswahl kann den Index verändern, selbst wenn die übrigen Leistungen gleich bleiben. Nicht normalisierbare Gewichte bleiben ausgeschlossen; geschätzte historische Sollwerte sind weiterhin gekennzeichnet.
+- JSON-Auswertungen enthalten zusätzlich `uebungsReferenzen`; `referenzTrainingId` ist nur bei einer gemeinsamen Referenz gesetzt. `referenzUebungen` zählt die im jeweiligen Training betrachteten Übungen, nicht mehr die Übungen des ersten Trainings. Kein Datenbank- oder Backupformatwechsel.
 
 ## Version 1.2.1
 

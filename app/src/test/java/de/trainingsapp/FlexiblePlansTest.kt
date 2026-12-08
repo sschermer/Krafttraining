@@ -45,4 +45,42 @@ class FlexiblePlansTest {
         }
         context.deleteDatabase("training.db")
     }
+
+    @Test fun performanceFollowsPlanChangesAndTemporaryReplacement() {
+        val context=RuntimeEnvironment.getApplication()
+        context.deleteDatabase("training.db")
+        Store(context).use { store ->
+            val phase=store.activePhase()!!.id
+            val (a,b,c)=store.exercises().filter {it.kind=="time"}.take(3)
+            val start=1_700_000_000_000L
+            fun entry(ex:Exercise,vararg times:Int)=ExerciseDraft(ex,times.map {
+                SetDraft(seconds=it.toString(),completed=true)
+            }.toMutableList())
+            fun record(offset:Long,vararg entries:ExerciseDraft)=
+                store.saveSession("A",false,"",0,entries.toList(),phase,start+offset)
+            store.savePlanEntries("A",phase,listOf(a.id to 2))
+            val first=record(0,entry(a,40,40))
+            store.savePlanEntries("A",phase,listOf(a.id to 2,b.id to 2))
+            val added=record(1000,entry(a,60,60),entry(b,20,20))
+            store.savePlanEntries("A",phase,listOf(b.id to 2))
+            val removed=record(2000,entry(b,40,40))
+            val original=entry(b).apply {replacedById=c.id}
+            val replacement=entry(c,30,30).apply {replacementForId=b.id}
+            val swapped=record(3000,original,replacement)
+            val repeated=record(4000,entry(b).apply {replacedById=c.id},
+                entry(c,60,60).apply {replacementForId=b.id})
+            store.savePlanEntries("A",phase,listOf(a.id to 2,c.id to 2))
+            val returned=record(5000,entry(a,80,80),entry(c,60,60))
+            val scores=store.performanceHistory("A",phase)
+            assertEquals(125.0,scores[added]!!.result.index!!,0.00001)
+            assertEquals(mapOf(a.id to first,b.id to added),scores[added]!!.references)
+            assertNull(scores[added]!!.referenceId)
+            assertEquals(200.0,scores[removed]!!.result.index!!,0.00001)
+            assertEquals(100.0,scores[swapped]!!.result.index!!,0.00001)
+            assertEquals(200.0,scores[repeated]!!.result.index!!,0.00001)
+            assertEquals(200.0,scores[returned]!!.result.index!!,0.00001)
+            assertEquals(mapOf(a.id to first,c.id to swapped),scores[returned]!!.references)
+        }
+        context.deleteDatabase("training.db")
+    }
 }

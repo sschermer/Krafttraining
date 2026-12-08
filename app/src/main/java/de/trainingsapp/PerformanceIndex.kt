@@ -31,6 +31,56 @@ object PerformanceIndex {
         return total.takeIf { it.isFinite() }
     }
 
+    /** One candidate in a historical workout. Null kind means either no sets
+     * (use the last known kind for a planned exercise) or unresolvable data.
+     */
+    data class Candidate(val exerciseId: Long, val kind: Kind?, val plannedSets: Int,
+                         val completed: List<SetValue>, val estimated: Boolean = false)
+    data class HistoryResult(val result: Result, val references: Map<Long, Long>,
+                             val estimated: Boolean)
+
+    /**
+     * Feed chronologically ordered workouts of ONE plan and phase.
+     * Each exercise / measurement kind / regular set count keeps its first
+     * valid, positive score. New exercises start at 100; removing an exercise
+     * does not delete its reference or penalize a workout.
+     */
+    class History {
+        private data class Slot(val exerciseId: Long, val plannedSets: Int)
+        private data class Key(val slot: Slot, val kind: Kind)
+        private data class Reference(val sessionId: Long, val score: Double, val estimated: Boolean)
+        private val baselines = mutableMapOf<Key, Reference>()
+        private val lastKinds = mutableMapOf<Slot, Kind>()
+
+        fun add(sessionId: Long, current: List<Candidate>, completedSets: Int): HistoryResult {
+            require(current.map { it.exerciseId }.distinct().size == current.size)
+            val ratios = mutableListOf<Double>()
+            val references = linkedMapOf<Long, Long>()
+            var estimated = false
+            for (candidate in current) {
+                val slot = Slot(candidate.exerciseId, candidate.plannedSets)
+                val kind = candidate.kind ?: (if (candidate.completed.isEmpty()) lastKinds[slot] else null)
+                    ?: continue
+                val exercise = ExerciseValue(candidate.exerciseId, kind, candidate.plannedSets, candidate.completed)
+                val value = score(exercise, candidate.plannedSets) ?: continue
+                val key = Key(slot, kind)
+                val reference = baselines[key] ?: run {
+                    if (value <= 0.0) return@run null
+                    Reference(sessionId, value, candidate.estimated).also { baselines[key] = it }
+                } ?: continue
+                val ratio = value / reference.score
+                if (!ratio.isFinite()) continue
+                if (value > 0.0) lastKinds[slot] = kind
+                ratios.add(ratio)
+                references[candidate.exerciseId] = reference.sessionId
+                estimated = estimated || reference.estimated || candidate.estimated
+            }
+            return HistoryResult(
+                Result(if (ratios.isEmpty()) null else ratios.average() * 100.0,
+                    completedSets, ratios.size, current.size), references, estimated)
+        }
+    }
+
     /**
      * Caller supplies snapshots from the same plan and phase. Missing exercises
      * are not treated as zero: a swap or incomplete snapshot cannot be inferred.
