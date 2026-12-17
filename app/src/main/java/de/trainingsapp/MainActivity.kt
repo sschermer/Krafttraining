@@ -843,10 +843,26 @@ class MainActivity : Activity() {
         workoutProgress?.text="Sätze: $done / $total"
     }
 
+    private fun addWorkoutExercise() {
+        val current=draft ?: return
+        val used=current.map { it.exercise.id }.toSet()
+        exercisePicker("Zusatzübung auswählen",store.exercises().filter { it.id !in used },
+            "Nur für dieses Training. Dein Trainingsplan bleibt unverändert.") { exercise, dialog ->
+            dialog.dismiss()
+            if(draft===current && current.none { it.exercise.id==exercise.id }) {
+                current.add(ExerciseDraft(exercise,MutableList(2) { SetDraft(weightPerSide=exercise.perSide) }))
+                saveDraft()
+                render()
+                activeScroll?.let { view -> view.post { view.scrollTo(0,view.getChildAt(0).height) } }
+            }
+        }
+    }
+
     private fun workoutMenu() {
         AlertDialog.Builder(this).setTitle("Training")
-            .setItems(arrayOf("Training später fortsetzen","Training verwerfen")) {_,i->
-                if(i==0){saveDraft();tab="Start";render()}
+            .setItems(arrayOf("Übung für dieses Training hinzufügen","Training später fortsetzen","Training verwerfen")) {_,i->
+                if(i==0) addWorkoutExercise()
+                else if(i==1){saveDraft();tab="Start";render()}
                 else AlertDialog.Builder(this).setTitle("Training verwerfen?")
                     .setMessage("Nicht gespeicherte Eingaben gehen verloren.")
                     .setNegativeButton("Zurück",null)
@@ -863,6 +879,7 @@ class MainActivity : Activity() {
                 (if(workoutCardioMinutes>0)" · $workoutCardioMinutes min" else ""),13f))
         }
         val list=draft ?: return
+        val targets=store.planEntries(activePlan,activePhaseId).associate { it.first.id to it.second }
         for(item in list) {
             val c=card(page)
             val exerciseHead=row().apply {
@@ -987,7 +1004,8 @@ class MainActivity : Activity() {
                 saveDraft()
                 render()
             },LinearLayout.LayoutParams(0,dp(44),1f))
-            val planned=store.planEntries(activePlan,activePhaseId).firstOrNull {it.first.id==(item.replacementForId ?: item.exercise.id)}?.second ?: 2
+            val extra=item.replacementForId==null && item.exercise.id !in targets
+            val planned=targets[item.replacementForId ?: item.exercise.id] ?: if(extra) 1 else 2
             if(item.sets.size>(planned-item.setNumberOffset).coerceAtLeast(1) && item.sets.lastOrNull()?.completed==false) {
                 add(controls,View(this),8,1)
                 controls.addView(button("− Letzter Satz",false) {
@@ -995,8 +1013,21 @@ class MainActivity : Activity() {
                 },LinearLayout.LayoutParams(0,dp(44),1f))
             }
             add(c,controls)
+            if(extra) {
+                add(c,button("Zusatzübung entfernen",false) {
+                    AlertDialog.Builder(this).setTitle("Zusatzübung entfernen?")
+                        .setMessage("Alle Eingaben für ${item.exercise.name} in diesem Training gehen verloren.")
+                        .setNegativeButton("Abbrechen",null)
+                        .setPositiveButton("Entfernen") { _,_ ->
+                            list.remove(item)
+                            saveDraft()
+                            render()
+                        }.show()
+                })
+            }
             gap(c,3)
         }
+        add(page,button("+ Übung nur für dieses Training",false) { addWorkoutExercise() })
         workoutFinish=button("Training abschließen und speichern") {
             val confirmed=list.sumOf {item->item.sets.count {it.completed} }
             if(confirmed==0) {
