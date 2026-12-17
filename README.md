@@ -2,7 +2,11 @@
 
 Native Android-App (Kotlin) zur lokalen Erfassung von Krafttraining.
 
-Aktueller Stand: **1.2.2 – Flexibler Leistungsindex (Vorabversion)**.
+Aktueller Stand: **1.2.3 – Zusatzübungen (Vorabversion)**.
+
+## Version 1.2.3
+
+- Im laufenden Training über das Menü oder am Listenende Übungen nur für diese Sitzung hinzufügen und wieder entfernen. Der Trainingsplan bleibt unverändert.
 
 ## Version 1.2.2
 
