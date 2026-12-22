@@ -441,6 +441,10 @@ object DataExport {
     fun xlsx(store:Store):ByteArray {
         val sheets=Store.TABLES.map { table(store,it) }
         val names=listOf("Trainingsphasen","Uebungen","Hantelstangen","Trainingsplaene","Trainingseinheiten","Einzelsaetze","Uebungswechsel","Koerpergewicht","PlanIdentitaeten","HistorischePlanuebungen")
+        return workbook(names,sheets)
+    }
+
+    internal fun workbook(names:List<String>,sheets:List<Pair<List<String>,List<List<Any?>>>>):ByteArray {
         val out=ByteArrayOutputStream()
         ZipOutputStream(out).use { zip ->
             fun add(path:String,content:String) {
