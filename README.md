@@ -2,7 +2,11 @@
 
 Native Android-App (Kotlin) zur lokalen Erfassung von Krafttraining.
 
-Aktueller Stand: **1.2.3 – Zusatzübungen (Vorabversion)**.
+Aktueller Stand: **1.2.4 – Übungskatalog (Vorabversion)**.
+
+## Version 1.2.4
+
+Im Übungskatalog alle Übungen als Excel oder JSON exportieren. Nur den eigenen Export bearbeiten. IDs bestehender Übungen beibehalten, bei neuen leer lassen. Messart reps oder time, ProSeite und Archiviert 1 oder 0. Die Vorschau zeigt Fehler und Änderungen vor dem Speichern. Ausgelassene Zeilen bleiben erhalten.
 
 ## Version 1.2.3
 

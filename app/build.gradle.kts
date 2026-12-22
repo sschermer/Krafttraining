@@ -22,7 +22,7 @@ android {
         applicationId = "de.trainingsapp"
         minSdk = 26
         targetSdk = 34
-        versionCode = providers.environmentVariable("BUILD_VERSION_CODE").orNull?.toIntOrNull() ?: 68
+        versionCode = providers.environmentVariable("BUILD_VERSION_CODE").orNull?.toIntOrNull() ?: 69
         versionName = providers.gradleProperty("trainingsappVersionName").get()
     }
     buildTypes {

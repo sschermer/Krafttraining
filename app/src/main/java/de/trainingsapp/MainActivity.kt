@@ -1224,11 +1224,78 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun catalogPicker(code:Int) {
+        val intent=Intent(if(code==603)Intent.ACTION_OPEN_DOCUMENT else Intent.ACTION_CREATE_DOCUMENT)
+        intent.addCategory(Intent.CATEGORY_OPENABLE)
+        intent.type=when(code) {
+            601 -> "application/json"
+            602 -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            else -> "*/*"
+        }
+        if(code!=603)intent.putExtra(Intent.EXTRA_TITLE,"Uebungskatalog."+if(code==601)"json" else "xlsx")
+        try { startActivityForResult(intent,code) } catch(e:Exception) { fileError(e.message) }
+    }
+
+    private fun catalogResult(code:Int,uri:android.net.Uri?) {
+        if(uri==null || uri.scheme!="content" || draft!=null) {
+            info("Dateiauswahl ungültig oder Training aktiv.")
+            return
+        }
+        val busy=AlertDialog.Builder(this).setMessage("Katalog wird verarbeitet …").setCancelable(false).show()
+        Thread {
+            val result=runCatching {
+                Store(applicationContext).use { local ->
+                    if(code==603) {
+                        val input=contentResolver.openInputStream(uri) ?: error("Datei nicht lesbar")
+                        input.use { CatalogTransfer.preview(local,it) }
+                    } else {
+                        val bytes=CatalogTransfer.export(local.exercises(true),code==602)
+                        val output=contentResolver.openOutputStream(uri,"wt") ?: error("Datei nicht beschreibbar")
+                        output.use { it.write(bytes) }
+                        null
+                    }
+                }
+            }
+            runOnUiThread {
+                if(!isFinishing && !isDestroyed) {
+                    busy.dismiss()
+                    result.onFailure { fileError(it.message) }.onSuccess { preview ->
+                        if(preview==null) info("Übungskatalog exportiert.")
+                        else {
+                            val dialog=AlertDialog.Builder(this).setTitle("Import prüfen")
+                                .setMessage(preview.summary).setNegativeButton("Schließen",null)
+                            if(preview.errors.isEmpty() && preview.changes.isNotEmpty())
+                                dialog.setPositiveButton("Übernehmen"){_,_->
+                                    try {
+                                        check(draft==null) {"Bitte Training zuerst beenden."}
+                                        preview.save(store)
+                                        catalogQuery=""
+                                        render()
+                                        info("Katalog aktualisiert.")
+                                    } catch(e:Exception) { fileError(e.message) }
+                                }
+                            dialog.show()
+                        }
+                    }
+                }
+            }
+        }.start()
+    }
+
     private fun catalog() {
         if(draft!=null){add(page,text("Übungskatalog nach Abschluss des Trainings bearbeiten."));return}
         add(page,button("+ Eigene Übung"){exerciseDialog(null)})
         add(page,button("Hantelstangen verwalten",false){barsDialog()})
         gap(page,8)
+        add(page,button("Katalog exportieren",false){
+            AlertDialog.Builder(this).setTitle("Alle Übungen einschließlich archivierter")
+                .setItems(arrayOf("Excel (.xlsx)","JSON (.json)")){_,i->catalogPicker(if(i==0)602 else 601)}.show()
+        })
+        add(page,button("Katalog importieren",false){
+            AlertDialog.Builder(this).setTitle("Excel oder JSON")
+                .setMessage("Verwende einen Export dieser App. Bestehende IDs beibehalten, für neue Übungen leer lassen. Messart reps oder time, ProSeite und Archiviert jeweils 1 für Ja oder 0 für Nein. Vor dem Speichern siehst du die Änderungen.")
+                .setNegativeButton("Abbrechen",null).setPositiveButton("Datei wählen"){_,_->catalogPicker(603)}.show()
+        })
         val search=edit(catalogQuery,"Übung, Kategorie oder Gerät suchen")
         add(page,search);gap(page,8)
         add(page,button(if(showArchivedExercises)"Archivierte ausblenden" else "Archivierte anzeigen",false){
@@ -1963,6 +2030,10 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode,resultCode,data)
         if(requestCode==UpdateManager.PERMISSION_REQUEST) {
             updates.onPermissionReturn()
+            return
+        }
+        if(requestCode in 601..603) {
+            if(resultCode==RESULT_OK)catalogResult(requestCode,data?.data)
             return
         }
         if(requestCode!=501 && requestCode!=502)return
