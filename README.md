@@ -2,7 +2,11 @@
 
 Native Android-App (Kotlin) zur lokalen Erfassung von Krafttraining.
 
-Aktueller Stand: **1.2.4 – Übungskatalog (Vorabversion)**.
+Aktueller Stand: **1.2.5 – Übungskatalog (Vorabversion)**.
+
+## Version 1.2.5
+
+JSON und Excel akzeptieren neue Übungen mit leerer oder unbekannter positiver ID. Die App vergibt interne IDs. Bekannte IDs aktualisieren bestehende Übungen. Nach dem Import für weitere Änderungen neu exportieren. Doppelte IDs oder Namen blockieren die Übernahme.
 
 ## Version 1.2.4
 

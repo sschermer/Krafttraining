@@ -1293,7 +1293,7 @@ class MainActivity : Activity() {
         })
         add(page,button("Katalog importieren",false){
             AlertDialog.Builder(this).setTitle("Excel oder JSON")
-                .setMessage("Verwende einen Export dieser App. Bestehende IDs beibehalten, für neue Übungen leer lassen. Messart reps oder time, ProSeite und Archiviert jeweils 1 für Ja oder 0 für Nein. Vor dem Speichern siehst du die Änderungen.")
+                .setMessage("Verwende einen Export dieser App. Bestehende IDs beibehalten, neue Übungen mit leerer oder unbekannter positiver ID erhalten eine interne ID. Danach bitte neu exportieren. Messart reps oder time, ProSeite und Archiviert jeweils 1 für Ja oder 0 für Nein. Vor dem Speichern siehst du die Änderungen.")
                 .setNegativeButton("Abbrechen",null).setPositiveButton("Datei wählen"){_,_->catalogPicker(603)}.show()
         })
         val search=edit(catalogQuery,"Übung, Kategorie oder Gerät suchen")

@@ -33,6 +33,44 @@ class CatalogTransferTest {
         }
     }
 
+    @Test fun mergeExternalIdsInBothFormats() {
+        val context = RuntimeEnvironment.getApplication()
+        for (excel in listOf(false, true)) {
+            context.deleteDatabase("training.db")
+            Store(context).use { store ->
+                val seed = store.exercises(true)
+                for (i in seed.size until 44) {
+                    store.upsertExercise(seed.first().copy(id=0, name="Bestand $i"))
+                }
+                val all = store.exercises(true)
+                val before = all.take(44)
+                assertEquals(44, before.size)
+                val extra = (1..19).map {
+                    before.first().copy(id=900000L+it, name="Extern $it", category="Zusatz")
+                }
+                fun read(items: List<Exercise>) = CatalogTransfer.preview(store,
+                    CatalogTransfer.export(items, excel).inputStream())
+                val duplicate = read(extra + extra.first().copy(name="Andere"))
+                assertTrue(duplicate.errors.any { "Doppelte ID" in it })
+                assertTrue(runCatching { duplicate.save(store) }.isFailure)
+                val preview = read(before + extra)
+                assertTrue(preview.summary, preview.errors.isEmpty())
+                assertEquals(19, preview.changes.size)
+                assertTrue(preview.changes.all { it.id == 0L })
+                preview.save(store)
+                val after = store.exercises(true)
+                assertEquals(all.size + 19, after.size)
+                assertTrue(after.containsAll(all))
+                extra.forEach { item ->
+                    val saved = after.single { it.name == item.name }
+                    assertTrue(saved.id > 0 && saved.id != item.id)
+                    assertEquals(item.copy(id=saved.id), saved)
+                }
+                assertTrue(read(extra).errors.isNotEmpty())
+            }
+        }
+    }
+
     @Test fun roundTripAndMerge() {
         Store(RuntimeEnvironment.getApplication()).use { store ->
             for(excel in listOf(false,true)) {

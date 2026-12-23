@@ -58,9 +58,9 @@ internal object CatalogTransfer {
                 require(row.size==fields.size && row.all { it.length<=32767 && '\u0000' !in it }) {"Ungültige Felder"}
                 val id = if(row[0].isBlank()) 0L else {
                     val key = row[0].trim().toLongOrNull()
-                    require(key!=null && key in existing && key>0) {"Unbekannte ID"}
+                    require(key!=null && key>0) {"Positive ID oder leeres Feld erwartet"}
                     require(seen.add(key)) {"Doppelte ID"}
-                    key
+                    if (key in existing) key else 0L
                 }
                 val old = existing[id]
                 val name = row[1].trim()
