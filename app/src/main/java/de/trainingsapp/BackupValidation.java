@@ -126,7 +126,7 @@ public final class BackupValidation {
             checkInterrupted();
             JSONObject row = sessions.getJSONObject(i);
             reference(row, "phase_id", ids.get("training_phases"), "sessions");
-            require(planKeys.contains(row.getLong("phase_id") + ":" + row.getString("plan")),
+            require(PlanKeys.SPONTANEOUS.equals(row.getString("plan")) || planKeys.contains(row.getLong("phase_id") + ":" + row.getString("plan")),
                 "Fehlender Trainingsplan einer Trainingseinheit.");
         }
         JSONArray sets = root.getJSONArray("training_sets");
@@ -303,7 +303,7 @@ public final class BackupValidation {
 
     private static void plan(JSONObject row, String table, int version) throws JSONException {
         String plan = string(row, "plan", version < 4 ? 1 : 36, null, table);
-        require(validPlanKey(plan, version), "Ungültiger Trainingsplan.");
+        require(("sessions".equals(table) && PlanKeys.SPONTANEOUS.equals(plan)) || validPlanKey(plan, version), "Ungültiger Trainingsplan.");
     }
 
     private static void timestamp(JSONObject row, String field, boolean nullable, String table) throws JSONException {

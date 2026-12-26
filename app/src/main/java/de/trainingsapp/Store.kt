@@ -399,7 +399,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 7
     }
 
     fun planName(plan:String,phaseId:Long):String =
-        planIdentities(phaseId).firstOrNull { it.key==plan }?.name ?: plan
+        if(plan==PlanKeys.SPONTANEOUS) "Spontantraining" else planIdentities(phaseId).firstOrNull { it.key==plan }?.name ?: plan
 
     fun nextPlanKey(phaseId:Long):String = PlanKeys.next(planIdentities(phaseId).map {it.key})
 
@@ -465,6 +465,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 7
                                   val referenceId:Long?,val references:Map<Long,Long>)
 
     fun performanceHistory(plan:String,phaseId:Long):Map<Long,SessionPerformance> {
+        if(plan==PlanKeys.SPONTANEOUS)return emptyMap()
         val history=PerformanceIndex.History()
         data class Slot(val planned:PlannedExercise,val offset:Int=0,val estimated:Boolean=false)
         fun mode(p:PlannedExercise, rows:List<TrainingSet>):PerformanceIndex.Kind? {
@@ -572,6 +573,12 @@ class Store(context: Context) : SQLiteOpenHelper(context, "training.db", null, 7
      * Strict timestamp bound prevents future workouts leaking into backdated drafts.
      */
     fun previousPlanSets(exerciseId:Long, plan:String, phaseId:Long, before:Long):List<TrainingSet> {
+        if(plan==PlanKeys.SPONTANEOUS) {
+            val latest=query("""SELECT s.id FROM sessions s JOIN training_sets t ON t.session_id=s.id
+                WHERE t.exercise_id=? AND s.timestamp<? ORDER BY s.timestamp DESC,s.id DESC LIMIT 1""",
+                arrayOf(exerciseId.toString(),before.toString())) {it.getLong(0)}.firstOrNull() ?: return emptyList()
+            return sets(latest).filter {it.exerciseId==exerciseId}.sortedBy {it.number}
+        }
         val id=query("""SELECT t.session_id FROM training_sets t
             JOIN sessions s ON s.id=t.session_id
             WHERE t.exercise_id=? AND s.plan=? AND s.phase_id=? AND s.timestamp<?

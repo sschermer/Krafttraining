@@ -11,6 +11,36 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[34])
 class FlexiblePlansTest {
+    @Test fun spontaneousHistoryIsGlobalButRegularSuggestionsStayLocal() {
+        val context=RuntimeEnvironment.getApplication()
+        context.deleteDatabase("training.db")
+        Store(context).use { store ->
+            val phase=store.activePhase()!!.id
+            val ex=store.exercises().first { it.kind=="time" }
+            val free=PlanKeys.SPONTANEOUS
+            val start=1_700_000_000_000L
+            fun record(key:String,id:Long,time:Long,seconds:String):Long {
+                val row=SetDraft(seconds=seconds,completed=true)
+                return store.saveSession(key,false,"",0,listOf(ExerciseDraft(ex,mutableListOf(row))),id,time)
+            }
+            store.savePlanEntries("A",phase,listOf(ex.id to 2))
+            record("A",phase,start,"40")
+            val id=record(free,phase,start+1,"55")
+            assertEquals(40,store.previousPlanSets(ex.id,"A",phase,start+2).single().seconds!!)
+            assertTrue(store.performanceHistory(free,phase).isEmpty())
+            assertTrue(store.newDraft(free,phase).isEmpty())
+            assertTrue(store.planIdentities(phase).none { it.key==free })
+            val next=store.createPhase("Neue Phase",phase)
+            store.restoreJson(store.backupJson())
+            assertEquals(55,store.previousPlanSets(ex.id,free,next.id,start+2).single().seconds!!)
+            assertTrue(DataExport.workoutText(store,id).contains("Spontantraining"))
+            val json=org.json.JSONObject(String(DataExport.workoutJson(store,id)))
+            assertTrue(json.isNull("leistungsindex"))
+            assertTrue(json.toString().contains("Spontantraining"))
+            assertTrue(DataExport.fullTrainingText(store).contains("Spontantraining"))
+        }
+    }
+
     @Test fun renameAndRestorePreservePlanHistoryAndSetTargets() {
         val context=RuntimeEnvironment.getApplication()
         context.deleteDatabase("training.db")

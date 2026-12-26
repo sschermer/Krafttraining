@@ -186,7 +186,7 @@ object DataExport {
             append("Exportiert: ").append(isoDate(System.currentTimeMillis())).append("\n")
             append("Zeitzone: ").append(exportZone()).append("\n")
             append("Format: lesbarer Text, entspricht Einzeltraining-JSON Schema 4\n\n")
-            append("Leistungsindex: ").append(INDEX_DEFINITION).append("\n\n")
+            if(session.plan!=PlanKeys.SPONTANEOUS)append("Leistungsindex: ").append(INDEX_DEFINITION).append("\n\n")
             appendWorkoutText(store,session,this,store.performanceHistory(session.plan,session.phaseId)[session.id])
             appendCurrentPlan(store,session,this)
             appendBars(store,this)
@@ -216,7 +216,8 @@ object DataExport {
             .append(" | Aktueller Name: ").append(store.exercise(row.id)?.name ?: "Unbekannt")
             .append(" | Zielsaetze: ").append(row.target).append(" | Typ damals: ").append(typeLabel(row.kind))
             .append(" | Standardvorschlag Gewicht pro Seite damals: ").append(row.perSide).append("\n")
-        out.append("LEISTUNGSINDEX: ").append(performance?.result?.index?.let {formatNumber(it)} ?: "Nicht bestimmbar")
+        if(session.plan==PlanKeys.SPONTANEOUS)out.append("LEISTUNGSINDEX: entfällt beim Spontantraining")
+        else out.append("LEISTUNGSINDEX: ").append(performance?.result?.index?.let {formatNumber(it)} ?: "Nicht bestimmbar")
         if(performance!=null)out.append(" | referenzTrainingId: ").append(performance.referenceId ?: "kein gemeinsames Referenztraining")
             .append(" | Uebungsreferenzen (uebungId:trainingId): ")
             .append(performance.references.entries.joinToString(", ") { "${it.key}:${it.value}" })
@@ -282,6 +283,7 @@ object DataExport {
     }
 
     private fun appendCurrentPlan(store:Store,session:TrainingSession,out:StringBuilder) {
+        if(session.plan==PlanKeys.SPONTANEOUS)return
         out.append("\nAKTUELLER TRAININGSPLAN\n")
         out.append("trainingsphaseId: ").append(session.phaseId).append(" | planId: ").append(session.plan).append("\n")
         out.append("Phase aktiv: ").append(store.activePhase()?.id==session.phaseId).append("\n")

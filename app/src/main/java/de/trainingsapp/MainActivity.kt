@@ -171,10 +171,10 @@ class MainActivity : Activity() {
                     ))
                 }
             }
-            if(restored.isNotEmpty()) {
+            if(restored.isNotEmpty() || root.optString("plan")==PlanKeys.SPONTANEOUS) {
                 activePhaseId=root.optLong("phaseId",1L)
                 activePlan=store.resolveLocalPlanKey(activePhaseId,root.optString("plan","A"))
-                require(store.planIdentities(activePhaseId).any {it.key==activePlan}) {"Unbekannter Plan im Entwurf."}
+                require((activePlan==PlanKeys.SPONTANEOUS && store.activePhase()?.id==activePhaseId) || store.planIdentities(activePhaseId).any {it.key==activePlan}) {"Unbekannter Plan im Entwurf."}
                 workoutTimestamp=root.optLong("trainingDate",System.currentTimeMillis())
                 workoutCardio=root.optBoolean("cardio",false)
                 workoutCardioType=root.optString("cardioType","")
@@ -388,7 +388,9 @@ class MainActivity : Activity() {
     }
     private fun planSelector(parent:LinearLayout) {
         val phase=viewingPhaseId ?: store.activePhase()?.id ?: store.phases().firstOrNull()?.id ?: return
-        val choices=store.planIdentities(phase)
+        val choices=store.planIdentities(phase).toMutableList()
+        if(store.sessions(PlanKeys.SPONTANEOUS,phase).isNotEmpty())
+            choices.add(Store.PlanIdentity(PlanKeys.SPONTANEOUS,"Spontantraining"))
         if(choices.isEmpty())return
         if(choices.none {it.key==plan})plan=choices.first().key
         add(parent,button(store.planName(plan,phase)+"  ▾",false) {
@@ -547,6 +549,10 @@ class MainActivity : Activity() {
             }
             left.setOnLongClickListener {preview();true}
         }
+        if(current!=null && draft==null) {
+            add(page,button("Spontantraining starten"){plan=PlanKeys.SPONTANEOUS;askCardio()})
+            gap(page,8)
+        }
         val w=card(page)
         val weightRow=row()
         val weightText=column()
@@ -599,7 +605,7 @@ class MainActivity : Activity() {
         }
         val phase=store.activePhase()
         if(phase==null) {info("Erstelle zuerst eine neue Trainingsphase.");return}
-        if(store.planEntries(plan,phase.id).isEmpty()) {info("Füge dem Trainingsplan zuerst Übungen hinzu.");return}
+        if(plan!=PlanKeys.SPONTANEOUS && store.planEntries(plan,phase.id).isEmpty()) {info("Füge dem Trainingsplan zuerst Übungen hinzu.");return}
         val box=column().apply {setPadding(dp(20),dp(6),dp(20),0)}
         var chosenDate=System.currentTimeMillis()
         val dateButton=button("Trainingsdatum: "+date(chosenDate),false){}
@@ -1014,7 +1020,7 @@ class MainActivity : Activity() {
             }
             add(c,controls)
             if(extra) {
-                add(c,button("Zusatzübung entfernen",false) {
+                add(c,button(if(activePlan==PlanKeys.SPONTANEOUS)"Übung entfernen" else "Zusatzübung entfernen",false) {
                     AlertDialog.Builder(this).setTitle("Zusatzübung entfernen?")
                         .setMessage("Alle Eingaben für ${item.exercise.name} in diesem Training gehen verloren.")
                         .setNegativeButton("Abbrechen",null)
@@ -1027,7 +1033,7 @@ class MainActivity : Activity() {
             }
             gap(c,3)
         }
-        add(page,button("+ Übung nur für dieses Training",false) { addWorkoutExercise() })
+        add(page,button(if(activePlan==PlanKeys.SPONTANEOUS) "+ Übung auswählen" else "+ Übung nur für dieses Training",false) { addWorkoutExercise() })
         workoutFinish=button("Training abschließen und speichern") {
             val confirmed=list.sumOf {item->item.sets.count {it.completed} }
             if(confirmed==0) {
@@ -1518,7 +1524,7 @@ class MainActivity : Activity() {
         for(ex in exercises) {
             fixed.addView(cell(ex.name,exerciseWidth,true,exerciseHeight,3))
         }
-        fixed.addView(cell("Leistungsindex",exerciseWidth,true,headerHeight,2))
+        if(plan!=PlanKeys.SPONTANEOUS)fixed.addView(cell("Leistungsindex",exerciseWidth,true,headerHeight,2))
         fixed.addView(cell("Sätze gesamt",exerciseWidth,false,headerHeight,1))
         add(whole,fixed,exerciseWidth)
 
@@ -1573,7 +1579,8 @@ class MainActivity : Activity() {
             scoreRow.addView(scoreCell)
             countRow.addView(cell(store.sets(session.id).size.toString(),resultWidth,false,headerHeight,1))
         }
-        right.addView(scoreRow);right.addView(countRow)
+        if(plan!=PlanKeys.SPONTANEOUS)right.addView(scoreRow)
+        right.addView(countRow)
         scroll.addView(right)
         whole.addView(scroll,LinearLayout.LayoutParams(0,-2,1f))
         add(page,whole)
@@ -1585,7 +1592,7 @@ class MainActivity : Activity() {
         gap(page,6)
         add(page,text("Beispiel: 30 / 10-10 = 30 kg pro Seite, 10 und 10 Wdh. · 45s-40s = Haltedauer.",12f,false,muted))
         gap(page,6)
-        add(page,text("Index: erste Einheit = 100. Zusatzsätze zählen zu ⅓; ≈ = geschätzte historische Satzanzahl.",12f,false,muted))
+        if(plan!=PlanKeys.SPONTANEOUS)add(page,text("Index: erste Einheit = 100. Zusatzsätze zählen zu ⅓; ≈ = geschätzte historische Satzanzahl.",12f,false,muted))
     }
     private fun cell(value:String,width:Int,bold:Boolean,height:Int,lines:Int):TextView =
         text(value,if(bold)12f else 13f,bold).apply {
@@ -1738,6 +1745,7 @@ class MainActivity : Activity() {
         val sessions=store.sessions(plan,phase)
         val points=sessions.mapNotNull { session->scores[session.id]?.result?.index?.let {session.timestamp to it} }
         val summary=card(page)
+        if(plan==PlanKeys.SPONTANEOUS)summary.visibility=View.GONE
         add(summary,text("Leistungsindex",17f,true))
         val latest=sessions.lastOrNull()?.let {scores[it.id]}
         if(latest!=null)add(summary,text(indexLabel(latest),23f,true,accent))

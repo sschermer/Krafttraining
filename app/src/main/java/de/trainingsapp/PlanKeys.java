@@ -7,6 +7,8 @@ import java.util.regex.Pattern;
 public final class PlanKeys {
     private static final Pattern LETTER = Pattern.compile("[A-Z]{1,36}");
     private static final Pattern UUID = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+    // Reserved for sessions only. Generated plan IDs use uppercase letters.
+    public static final String SPONTANEOUS = "spontan";
     private PlanKeys() {}
     public static boolean isLetter(String key) { return key != null && LETTER.matcher(key).matches(); }
     public static boolean isUuid(String key) { return key != null && UUID.matcher(key).matches(); }
